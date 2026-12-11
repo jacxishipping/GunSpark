@@ -8,6 +8,7 @@ import { SettingsPage } from './components/settings/settings-page';
 import { SharedBuildPage } from './components/share/shared-build-page';
 import { StudioWorkspace } from './components/studio/studio-workspace';
 import { ToastHost } from './components/ui/toast-host';
+import { GunVaultPage } from './components/vault/gun-vault-page';
 import { useAuthStore } from './stores/auth-store';
 
 interface ErrorBoundaryState {
@@ -63,6 +64,7 @@ export default function App() {
           <div className="min-h-0 flex-1">
             <Routes>
               <Route path="/" element={<StudioWorkspace />} />
+              <Route path="/vault" element={<GunVaultPage />} />
               <Route path="/catalog" element={<CatalogManagerPage />} />
               <Route path="/range" element={<RangeWorkspace />} />
               <Route path="/builds" element={<BuildsPage />} />

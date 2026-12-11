@@ -12,6 +12,9 @@ import {
   deleteUserBuild,
   deleteUserCustomComponent,
   deleteUserCustomFinish,
+  deleteUserVaultAmmo,
+  deleteUserVaultFirearm,
+  deleteUserVaultMaintenance,
   getOrCreateUser,
   getSharedBuildBySlug,
   listUserBuilds,
@@ -19,19 +22,29 @@ import {
   listUserCustomFinishes,
   listUserQuoteRequests,
   listUserRangeSessions,
+  listUserVaultAmmo,
+  listUserVaultFirearms,
+  listUserVaultMaintenance,
   renameUserBuild,
   upsertUserBuild,
   upsertUserCustomComponents,
   upsertUserCustomFinish,
+  upsertUserVaultAmmo,
+  upsertUserVaultFirearm,
+  upsertUserVaultMaintenance,
 } from './src/db/queries.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { runGunsmithAdvisor } from './src/server/gunsmith-advisor.ts';
+import { analyzeImageFor3DReconstruction } from './src/server/image-to-3d.ts';
 import { runSmartSearch } from './src/server/smart-search.ts';
 import { customComponentSchema } from './src/lib/catalog/import-catalog.ts';
 import { savedBuildSchema, sanitizeBuildCompatibility } from './src/lib/validation/build-schema.ts';
 import type { SavedBuild } from './src/types/build.ts';
 import type { CatalogComponent, SlotCategory } from './src/types/component.ts';
 import type { FinishDefinition, FinishId, PlatformId } from './src/types/platform.ts';
+import type { VaultFirearm } from './src/types/vault.ts';
+import type { VaultAmmoLot, VaultMaintenanceLog } from './src/types/vault-logistics.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -70,6 +83,23 @@ const smartSearchRequestSchema = z.object({
     )
     .max(60)
     .optional(),
+});
+
+const ALLOWED_IMAGE_TO_3D_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+const imageTo3DRequestSchema = z.object({
+  imageBase64: z
+    .string()
+    .min(128, 'Image payload is too small.')
+    .max(8_000_000, 'Image exceeds the 6MB upload limit.')
+    .regex(/^[A-Za-z0-9+/=\s]+$/, 'Invalid base64 image encoding.'),
+  mimeType: z
+    .string()
+    .refine((m) => ALLOWED_IMAGE_TO_3D_MIMES.has(m), 'Upload a PNG, JPEG, or WebP image.'),
+  detailPreset: z
+    .enum(['photoreal-studio', 'high-relief', 'modular-cad'])
+    .default('photoreal-studio'),
+  notes: z.string().trim().max(300).optional(),
 });
 
 const catalogImportRequestSchema = z.object({
@@ -163,6 +193,73 @@ const rangeSessionCreateSchema = z.object({
   paperGroupMm: z.number().min(0).max(1000).nullable(),
 });
 
+const vaultFirearmPayloadSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{4,80}$/, 'Invalid vault entry ID.'),
+  nickname: z.string().trim().min(1).max(80),
+  manufacturer: z.string().trim().min(1).max(60),
+  modelName: z.string().trim().min(1).max(60),
+  caliber: z.string().trim().min(1).max(32),
+  serialNumber: z.string().trim().max(48).optional(),
+  storageLocation: z.string().trim().min(1).max(64),
+  status: z.enum(['stored', 'range-ready', 'cleaning', 'maintenance']),
+  condition: z.enum(['Factory New', 'Excellent', 'Good', 'Needs Service']),
+  roundCount: z.number().int().min(0).max(500_000),
+  purchasePrice: z.number().int().min(0).max(250_000).optional(),
+  acquiredDate: z.string().trim().max(32).optional(),
+  lastCleanedAt: z.string().trim().max(32).optional(),
+  notes: z.string().trim().max(600).optional(),
+  isFavorite: z.boolean().default(false),
+  thumbnailDataUrl: z
+    .string()
+    .max(2_800_000)
+    .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/, 'Invalid thumbnail image format.')
+    .nullable()
+    .optional(),
+  platformId: z.enum(['compact', 'fullsize', 'micro', 'rimfire']),
+  globalFinish: z.string().min(1).max(64),
+  equipped: z.record(z.string(), z.string().nullable()),
+  slotFinishes: z.record(z.string(), z.string()).default({}),
+  createdAt: z.string().max(40).optional(),
+  updatedAt: z.string().max(40).optional(),
+});
+
+const gunsmithAdvisorRequestSchema = z.object({
+  platformId: z.enum(['compact', 'fullsize', 'micro', 'rimfire']),
+  globalFinish: z.string().min(1).max(64),
+  equipped: z.record(z.string(), z.string().nullable()),
+  slotFinishes: z.record(z.string(), z.string()).default({}),
+  buildName: z.string().trim().max(90).optional(),
+  intendedRole: z
+    .enum(['edc', 'competition', 'range-precision', 'home-defense'])
+    .default('range-precision'),
+  roundCount: z.number().int().min(0).max(500_000).optional(),
+});
+
+const vaultAmmoPayloadSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{4,80}$/, 'Invalid ammo lot ID.'),
+  caliber: z.string().trim().min(1).max(32),
+  brand: z.string().trim().min(1).max(60),
+  grain: z.number().int().min(15).max(500),
+  bulletType: z.string().trim().min(1).max(32),
+  roundsOnHand: z.number().int().min(0).max(1_000_000),
+  costPerBox: z.number().finite().min(0).max(5000),
+  boxSize: z.number().int().min(1).max(2000),
+  storageLocation: z.string().trim().min(1).max(64),
+  notes: z.string().trim().max(300).optional(),
+  updatedAt: z.string().max(40).optional(),
+});
+
+const vaultMaintenancePayloadSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{4,80}$/, 'Invalid log ID.'),
+  firearmId: z.string().regex(/^[a-zA-Z0-9_-]{4,80}$/, 'Invalid firearm ID.'),
+  logType: z.enum(['cleaning', 'optic-battery', 'recoil-spring', 'inspection']),
+  loggedDate: z.string().trim().min(4).max(32),
+  nextDueDate: z.string().trim().max(32).optional(),
+  roundCountAtLog: z.number().int().min(0).max(500_000),
+  notes: z.string().trim().max(400).optional(),
+  createdAt: z.string().max(40).optional(),
+});
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '12mb' }));
@@ -187,6 +284,62 @@ async function startServer() {
           ? error.message
           : 'Smart search request failed. Verify GEMINI_API_KEY configuration.';
       res.status(502).json({ error: message });
+    }
+  });
+
+  // =========================================================================
+  // 1b. Image-to-3D Photorealistic Reconstruction Blueprint (gemini-4-hydrogen)
+  // =========================================================================
+  app.post('/api/ai/image-to-3d', async (req, res) => {
+    const parsed = imageTo3DRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Please upload a valid PNG, JPEG, or WebP image under 6MB.',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    try {
+      const result = await analyzeImageFor3DReconstruction({
+        imageBase64: parsed.data.imageBase64.replace(/\s+/g, ''),
+        mimeType: parsed.data.mimeType,
+        detailPreset: parsed.data.detailPreset,
+        notes: parsed.data.notes,
+      });
+      res.json(result);
+    } catch (error: unknown) {
+      console.error('Image-to-3D analysis error:', error);
+      res.status(502).json({
+        error: 'Unable to analyze this image right now. Please try another photo or try again shortly.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // 1c. AI Gunsmith Compatibility & Loadout Advisor (gemini-4-hydrogen)
+  // =========================================================================
+  app.post('/api/ai/gunsmith-advisor', async (req, res) => {
+    const parsed = gunsmithAdvisorRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid build payload for Gunsmith Advisor.' });
+      return;
+    }
+
+    try {
+      const advice = await runGunsmithAdvisor({
+        platformId: parsed.data.platformId as PlatformId,
+        globalFinish: parsed.data.globalFinish as FinishId,
+        equipped: parsed.data.equipped as Record<SlotCategory, string | null>,
+        slotFinishes: parsed.data.slotFinishes as Partial<Record<SlotCategory, FinishId>>,
+        buildName: parsed.data.buildName,
+        intendedRole: parsed.data.intendedRole,
+        roundCount: parsed.data.roundCount,
+      });
+      res.json({ advice });
+    } catch (error: unknown) {
+      console.error('AI Gunsmith Advisor failed:', error);
+      res.status(502).json({ error: 'Unable to generate gunsmith recommendations right now.' });
     }
   });
 
@@ -560,6 +713,231 @@ async function startServer() {
     } catch (error: unknown) {
       console.error('POST /api/quotes failed:', error);
       res.status(500).json({ error: 'Failed to submit quote request.' });
+    }
+  });
+
+  // =========================================================================
+  // 7b. Personal Gun Vault API (Firebase Auth Protected, Owner-Scoped)
+  // =========================================================================
+  app.get('/api/vault', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const firearms = await listUserVaultFirearms(req.user!.uid);
+      res.json({ firearms });
+    } catch (error: unknown) {
+      console.error('GET /api/vault failed:', error);
+      res.status(500).json({ error: 'Failed to load Gun Vault inventory.' });
+    }
+  });
+
+  app.post('/api/vault', requireAuth, async (req: AuthRequest, res) => {
+    const parsed = vaultFirearmPayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please complete all required Gun Vault fields accurately.' });
+      return;
+    }
+
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+
+      const nowIso = new Date().toISOString();
+      const normalized = sanitizeBuildCompatibility({
+        schemaVersion: 1,
+        id: parsed.data.id,
+        name: parsed.data.nickname,
+        platformId: parsed.data.platformId,
+        globalFinish: parsed.data.globalFinish as FinishId,
+        equipped: parsed.data.equipped as Record<SlotCategory, string | null>,
+        slotFinishes: parsed.data.slotFinishes as Partial<Record<SlotCategory, FinishId>>,
+        createdAt: parsed.data.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      });
+
+      const saved = await upsertUserVaultFirearm(user.id, {
+        ...parsed.data,
+        globalFinish: normalized.globalFinish,
+        equipped: normalized.equipped,
+        slotFinishes: normalized.slotFinishes,
+        createdAt: parsed.data.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      } as VaultFirearm);
+
+      res.status(200).json({ firearm: saved });
+    } catch (error: unknown) {
+      if (error instanceof Error && error.message.includes('permission')) {
+        res.status(403).json({ error: error.message });
+        return;
+      }
+      console.error('POST /api/vault failed:', error);
+      res.status(500).json({ error: 'Failed to store firearm in Gun Vault.' });
+    }
+  });
+
+  app.delete('/api/vault/:id', requireAuth, async (req: AuthRequest, res) => {
+    const firearmId = String(req.params['id'] || '');
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(firearmId)) {
+      res.status(400).json({ error: 'Invalid vault entry ID.' });
+      return;
+    }
+
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const deleted = await deleteUserVaultFirearm(user.id, firearmId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Vault entry not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: unknown) {
+      console.error('DELETE /api/vault/:id failed:', error);
+      res.status(500).json({ error: 'Failed to remove firearm from Gun Vault.' });
+    }
+  });
+
+  // =========================================================================
+  // 7c. Gun Vault Ammunition Inventory & Maintenance Logbook API
+  // =========================================================================
+  app.get('/api/vault/ammo', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const ammoLots = await listUserVaultAmmo(req.user!.uid);
+      res.json({ ammoLots });
+    } catch (error: unknown) {
+      console.error('GET /api/vault/ammo failed:', error);
+      res.status(500).json({ error: 'Failed to load ammunition inventory.' });
+    }
+  });
+
+  app.post('/api/vault/ammo', requireAuth, async (req: AuthRequest, res) => {
+    const parsed = vaultAmmoPayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please complete all required ammunition fields accurately.' });
+      return;
+    }
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const saved = await upsertUserVaultAmmo(user.id, {
+        ...parsed.data,
+        updatedAt: new Date().toISOString(),
+      } as VaultAmmoLot);
+      res.status(200).json({ ammoLot: saved });
+    } catch (error: unknown) {
+      if (error instanceof Error && error.message.includes('permission')) {
+        res.status(403).json({ error: error.message });
+        return;
+      }
+      console.error('POST /api/vault/ammo failed:', error);
+      res.status(500).json({ error: 'Failed to save ammunition inventory.' });
+    }
+  });
+
+  app.delete('/api/vault/ammo/:id', requireAuth, async (req: AuthRequest, res) => {
+    const ammoId = String(req.params['id'] || '');
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(ammoId)) {
+      res.status(400).json({ error: 'Invalid ammo lot ID.' });
+      return;
+    }
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const deleted = await deleteUserVaultAmmo(user.id, ammoId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Ammo lot not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: unknown) {
+      console.error('DELETE /api/vault/ammo/:id failed:', error);
+      res.status(500).json({ error: 'Failed to delete ammunition lot.' });
+    }
+  });
+
+  app.get('/api/vault/maintenance', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const logs = await listUserVaultMaintenance(req.user!.uid);
+      res.json({ logs });
+    } catch (error: unknown) {
+      console.error('GET /api/vault/maintenance failed:', error);
+      res.status(500).json({ error: 'Failed to load maintenance logs.' });
+    }
+  });
+
+  app.post('/api/vault/maintenance', requireAuth, async (req: AuthRequest, res) => {
+    const parsed = vaultMaintenancePayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please complete all maintenance log fields accurately.' });
+      return;
+    }
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const saved = await upsertUserVaultMaintenance(user.id, {
+        ...parsed.data,
+        createdAt: parsed.data.createdAt ?? new Date().toISOString(),
+      } as VaultMaintenanceLog);
+      res.status(200).json({ log: saved });
+    } catch (error: unknown) {
+      if (error instanceof Error && error.message.includes('permission')) {
+        res.status(403).json({ error: error.message });
+        return;
+      }
+      console.error('POST /api/vault/maintenance failed:', error);
+      res.status(500).json({ error: 'Failed to save maintenance record.' });
+    }
+  });
+
+  app.delete('/api/vault/maintenance/:id', requireAuth, async (req: AuthRequest, res) => {
+    const logId = String(req.params['id'] || '');
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(logId)) {
+      res.status(400).json({ error: 'Invalid maintenance log ID.' });
+      return;
+    }
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const deleted = await deleteUserVaultMaintenance(user.id, logId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Maintenance record not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: unknown) {
+      console.error('DELETE /api/vault/maintenance/:id failed:', error);
+      res.status(500).json({ error: 'Failed to delete maintenance record.' });
     }
   });
 

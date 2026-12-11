@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowRight, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowRight, Box, X } from 'lucide-react';
 import { COMPONENT_BY_ID } from '../../lib/catalog/components';
 import { getFinishById } from '../../lib/catalog/finishes';
 import { PLATFORMS } from '../../lib/catalog/platforms';
@@ -8,6 +8,7 @@ import { formatCurrency, formatWeight } from '../../lib/utils/cn';
 import { usePreferencesStore } from '../../stores/preferences-store';
 import type { SavedBuild } from '../../types/build';
 import { ALL_SLOTS, SLOT_LABELS } from '../../types/component';
+import { Dual3DCompareCanvas } from './dual-3d-compare-canvas';
 
 interface BuildComparisonProps {
   buildA: SavedBuild;
@@ -17,6 +18,7 @@ interface BuildComparisonProps {
 
 export const BuildComparison: React.FC<BuildComparisonProps> = ({ buildA, buildB, onClose }) => {
   const unitSystem = usePreferencesStore((s) => s.unitSystem);
+  const [show3DCompare, setShow3DCompare] = useState(true);
 
   const statsA = calculateBuildStatistics(buildA);
   const statsB = calculateBuildStatistics(buildB);
@@ -42,15 +44,36 @@ export const BuildComparison: React.FC<BuildComparisonProps> = ({ buildA, buildB
             <span className="font-medium text-[#111827]">{buildB.name}</span>
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-lg p-1.5 text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#111827]"
-          aria-label="Close comparison"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShow3DCompare((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              show3DCompare
+                ? 'border-[#6366F1] bg-[#EEF2FF] text-[#4F46E5]'
+                : 'border-[#E5E7EB] bg-white text-[#64748B] hover:text-[#111827]'
+            }`}
+          >
+            <Box className="h-3.5 w-3.5" />
+            {show3DCompare ? 'Hide 3D Split' : '3D Split View'}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#111827]"
+            aria-label="Close comparison"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
+
+      {/* Synchronized Split-Screen 3D Viewport */}
+      {show3DCompare && (
+        <div className="mt-4">
+          <Dual3DCompareCanvas buildA={buildA} buildB={buildB} />
+        </div>
+      )}
 
       {/* Key Metrics Comparison */}
       <div className="mt-4 overflow-x-auto">

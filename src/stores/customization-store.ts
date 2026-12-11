@@ -15,11 +15,25 @@ function createDefaultEquipped(platformId: PlatformId): Record<SlotCategory, str
   return result;
 }
 
+export type CerakotePatternId =
+  | 'none'
+  | 'multicam-slate'
+  | 'hex-tactical'
+  | 'battle-worn'
+  | 'carbon-weave';
+
+export type SlideEngravingFont = 'sans' | 'serif' | 'mono';
+
 interface CustomizationState {
   platformId: PlatformId;
   globalFinish: FinishId;
   equipped: Record<SlotCategory, string | null>;
   slotFinishes: Partial<Record<SlotCategory, FinishId>>;
+  cerakotePattern: CerakotePatternId;
+  cerakoteSecondaryHex: string;
+  cerakoteSlots: SlotCategory[];
+  slideEngravingText: string;
+  slideEngravingFont: SlideEngravingFont;
   previewComponentId: string | null;
   activePresetId: PresetId | null;
   activeBuildId: string | null;
@@ -32,6 +46,11 @@ interface CustomizationState {
   setPreviewComponent: (componentId: string | null) => void;
   setSlotFinish: (slot: SlotCategory, finishId: FinishId) => void;
   setGlobalFinish: (finishId: FinishId) => void;
+  setCerakotePattern: (pattern: CerakotePatternId) => void;
+  setCerakoteSecondaryHex: (hex: string) => void;
+  toggleCerakoteSlot: (slot: SlotCategory) => void;
+  setSlideEngravingText: (text: string) => void;
+  setSlideEngravingFont: (font: SlideEngravingFont) => void;
   applyPreset: (presetId: PresetId) => void;
   resetAppearance: () => void;
   loadSavedBuild: (build: SavedBuild) => void;
@@ -46,6 +65,11 @@ export const useCustomizationStore = create<CustomizationState>((set, get) => ({
   globalFinish: initialPreset.globalFinish,
   equipped: { ...initialPreset.slotsByPlatform[initialPlatform].equipped },
   slotFinishes: { ...initialPreset.slotsByPlatform[initialPlatform].finishes },
+  cerakotePattern: 'none',
+  cerakoteSecondaryHex: '#64748B',
+  cerakoteSlots: ['SLIDE', 'FRAME'],
+  slideEngravingText: '',
+  slideEngravingFont: 'sans',
   previewComponentId: null,
   activePresetId: 'edc-style',
   activeBuildId: null,
@@ -129,6 +153,21 @@ export const useCustomizationStore = create<CustomizationState>((set, get) => ({
       activePresetId: null,
     }),
 
+  setCerakotePattern: (cerakotePattern) => set({ cerakotePattern }),
+  setCerakoteSecondaryHex: (cerakoteSecondaryHex) => set({ cerakoteSecondaryHex }),
+  toggleCerakoteSlot: (slot) =>
+    set((state) => {
+      const exists = state.cerakoteSlots.includes(slot);
+      return {
+        cerakoteSlots: exists
+          ? state.cerakoteSlots.filter((s) => s !== slot)
+          : [...state.cerakoteSlots, slot],
+      };
+    }),
+  setSlideEngravingText: (slideEngravingText) =>
+    set({ slideEngravingText: slideEngravingText.slice(0, 22) }),
+  setSlideEngravingFont: (slideEngravingFont) => set({ slideEngravingFont }),
+
   applyPreset: (presetId) => {
     const preset = PRESETS[presetId];
     const { platformId } = get();
@@ -149,6 +188,11 @@ export const useCustomizationStore = create<CustomizationState>((set, get) => ({
       globalFinish: platform.defaultFinish,
       equipped: createDefaultEquipped(platformId),
       slotFinishes: {},
+      cerakotePattern: 'none',
+      cerakoteSecondaryHex: '#64748B',
+      cerakoteSlots: ['SLIDE', 'FRAME'],
+      slideEngravingText: '',
+      slideEngravingFont: 'sans',
       previewComponentId: null,
       activePresetId: 'classic',
     });

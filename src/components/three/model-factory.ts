@@ -15,11 +15,25 @@ import type { StudioMaterialPool } from './material-pool';
  *   +Z = right side
  */
 
+export interface PlatformMechanics {
+  isTubularReceiver: boolean;
+  slideLockTravel: number;
+  barrelPivotX: number;
+  barrelPivotY: number;
+  slideStopPivot: THREE.Group | null;
+  boltSubgroup: THREE.Group | null;
+  magDropVector: THREE.Vector3;
+  magDropTravel: number;
+  weaponLightBeam: THREE.Group | null;
+  suppressorBafflesGroup: THREE.Group | null;
+}
+
 export interface BuiltPlatformModel {
   root: THREE.Group;
   slotGroups: Partial<Record<SlotCategory, THREE.Group>>;
   xrayEdgesGroup: THREE.Group;
   clickTargets: THREE.Object3D[];
+  mechanics: PlatformMechanics;
 }
 
 const EXPLODED_OFFSETS: Record<SlotCategory, THREE.Vector3> = {
@@ -211,6 +225,81 @@ function buildFrameGroup(
     g.add(mwMesh);
   }
 
+  // 7. Non-tubular upper chassis mechanical details (exposed during slide-lock chamber check)
+  if (!dim.isTubularReceiver) {
+    // Recoil guide rod & captured spring coils projecting beneath the exposed barrel
+    const rodStartX = 0.04;
+    const rodEndX = dim.slideLength * 0.485;
+    const rodLen = Math.max(0.4, rodEndX - rodStartX);
+    const rodY = 0.14 + dim.slideHeight * 0.23;
+    const rodRadius = dim.barrelRadius * 0.44;
+
+    const rodGeo = new THREE.CylinderGeometry(rodRadius, rodRadius, rodLen, 16);
+    rodGeo.rotateZ(Math.PI / 2);
+    const rodMesh = new THREE.Mesh(rodGeo, mats.secondary);
+    rodMesh.position.set(rodStartX + rodLen * 0.5, rodY, 0);
+    g.add(rodMesh);
+
+    // Captive guide rod tip cap
+    const capGeo = new THREE.CylinderGeometry(rodRadius * 1.25, rodRadius * 1.25, 0.04, 16);
+    capGeo.rotateZ(Math.PI / 2);
+    const capMesh = new THREE.Mesh(capGeo, mats.secondary);
+    capMesh.position.set(rodEndX, rodY, 0);
+    g.add(capMesh);
+
+    // Recoil spring coil accents along the forward guide rod
+    const coilCount = 7;
+    const coilGeo = new THREE.TorusGeometry(rodRadius * 1.32, 0.011, 8, 18);
+    coilGeo.rotateY(Math.PI / 2);
+    for (let i = 0; i < coilCount; i++) {
+      const coil = new THREE.Mesh(coilGeo, mats.secondary);
+      const t = (i + 0.6) / (coilCount + 0.5);
+      coil.position.set(rodStartX + 0.08 + t * (rodLen - 0.16), rodY, 0);
+      g.add(coil);
+    }
+
+    // Recessed chamber breech bay & angled feed ramp (visible when slide locks open)
+    const bayGeo = createExtrudedRoundedRect(0.44, 0.09, dim.slideWidth * 0.66, 0.014, 0.004);
+    const bayMesh = new THREE.Mesh(bayGeo, mats.grip);
+    bayMesh.position.set(-0.18, 0.145, 0);
+    g.add(bayMesh);
+
+    const rampGeo = new THREE.BoxGeometry(0.18, 0.025, dim.slideWidth * 0.44);
+    const rampMesh = new THREE.Mesh(rampGeo, mats.secondary);
+    rampMesh.position.set(-0.14, 0.19, 0);
+    rampMesh.rotation.z = 0.56;
+    g.add(rampMesh);
+
+    // Articulated left-side slide-stop lock lever (pivots upward when slide locks back)
+    const slideStopPivot = new THREE.Group();
+    slideStopPivot.name = 'slide-stop-pivot';
+    slideStopPivot.position.set(tgStartX + 0.04, 0.085, -(dim.slideWidth * 0.5 + 0.012));
+
+    const leverBar = new THREE.Mesh(
+      createExtrudedRoundedRect(0.26, 0.052, 0.028, 0.012, 0.005),
+      mats.secondary
+    );
+    leverBar.position.set(-0.04, 0.01, 0);
+    slideStopPivot.add(leverBar);
+
+    const leverThumb = new THREE.Mesh(
+      createExtrudedRoundedRect(0.085, 0.068, 0.044, 0.012, 0.006),
+      mats.secondary
+    );
+    leverThumb.position.set(-0.14, 0.005, -0.008);
+    slideStopPivot.add(leverThumb);
+
+    const leverLug = new THREE.Mesh(
+      createExtrudedRoundedRect(0.06, 0.05, 0.032, 0.008, 0.004),
+      mats.secondary
+    );
+    leverLug.position.set(0.08, 0.025, 0.004);
+    slideStopPivot.add(leverLug);
+
+    g.add(slideStopPivot);
+    g.userData.slideStopPivot = slideStopPivot;
+  }
+
   tagSlot(g, 'FRAME');
   return g;
 }
@@ -225,7 +314,7 @@ function buildSlideGroup(
   const slideY = 0.14 + dim.slideHeight / 2;
 
   if (dim.isTubularReceiver) {
-    // Precision cylindrical rimfire sporting upper receiver
+    // Precision cylindrical rimfire sporting upper receiver (fixed housing)
     const recGeo = new THREE.CylinderGeometry(
       dim.slideWidth * 0.46,
       dim.slideWidth * 0.46,
@@ -237,23 +326,41 @@ function buildSlideGroup(
     recMesh.position.set(-0.22, slideY, 0);
     g.add(recMesh);
 
+    // Side ejection port recess cutout (dark interior opening exposed when bolt locks back)
+    const portRecessGeo = createExtrudedRoundedRect(0.48, 0.15, 0.05, 0.02, 0.005);
+    const portRecess = new THREE.Mesh(portRecessGeo, mats.grip);
+    portRecess.position.set(-0.08, slideY + 0.02, dim.slideWidth * 0.415);
+    g.add(portRecess);
+
+    // Reciprocating inner bolt & rear bolt ears subgroup for slide-lock chamber check
+    const boltSubgroup = new THREE.Group();
+    boltSubgroup.name = 'rimfire-bolt-subgroup';
+
+    const boltCoreGeo = new THREE.CylinderGeometry(
+      dim.slideWidth * 0.36,
+      dim.slideWidth * 0.36,
+      dim.slideLength * 0.62,
+      20
+    );
+    boltCoreGeo.rotateZ(Math.PI / 2);
+    const boltCore = new THREE.Mesh(boltCoreGeo, mats.secondary);
+    boltCore.position.set(-0.22 - dim.slideLength * 0.16, slideY, 0.028);
+    boltSubgroup.add(boltCore);
+
     // Rear cylindrical bolt ears
     const earGeo = createExtrudedRoundedRect(0.24, 0.18, dim.slideWidth + 0.14, 0.04, 0.014);
     const earMesh = new THREE.Mesh(earGeo, mats.secondary);
     earMesh.position.set(-0.22 - dim.slideLength / 2 - 0.06, slideY, 0);
-    g.add(earMesh);
+    boltSubgroup.add(earMesh);
 
-    // Cosmetic side port accent
-    const portGeo = createExtrudedRoundedRect(0.46, 0.14, 0.04, 0.02, 0.005);
-    const portMesh = new THREE.Mesh(portGeo, mats.secondary);
-    portMesh.position.set(-0.08, slideY + 0.02, dim.slideWidth * 0.42);
-    g.add(portMesh);
+    g.add(boltSubgroup);
+    g.userData.boltSubgroup = boltSubgroup;
 
     tagSlot(g, 'SLIDE');
     return g;
   }
 
-  // Sculpted chamfered slide cross-section (beveled top crown)
+  // Sculpted chamfered slide cross-section (beveled top crown) split cleanly around ejection port
   const hw = dim.slideWidth / 2;
   const hh = dim.slideHeight / 2;
   const ch = 0.065; // Top chamfer
@@ -266,20 +373,74 @@ function buildSlideGroup(
   cross.lineTo(-hw, hh - ch);
   cross.closePath();
 
-  const slideBodyGeo = new THREE.ExtrudeGeometry(cross, {
-    depth: dim.slideLength - 0.04,
-    bevelEnabled: true,
-    bevelThickness: 0.02,
-    bevelSize: 0.012,
-    bevelSegments: 3,
-  });
-  // Extrude builds along +Z; rotate so length runs along +X
-  slideBodyGeo.rotateY(Math.PI / 2);
-  slideBodyGeo.center();
+  const makeSlideSegment = (segLen: number, centerX: number) => {
+    const segGeo = new THREE.ExtrudeGeometry(cross, {
+      depth: Math.max(0.08, segLen - 0.03),
+      bevelEnabled: true,
+      bevelThickness: 0.015,
+      bevelSize: 0.01,
+      bevelSegments: 3,
+    });
+    // Extrude builds along +Z; rotate so length runs along +X
+    segGeo.rotateY(Math.PI / 2);
+    segGeo.center();
+    const mesh = new THREE.Mesh(segGeo, mats.primary);
+    mesh.position.set(centerX, slideY, 0);
+    return mesh;
+  };
 
-  const slideMesh = new THREE.Mesh(slideBodyGeo, mats.primary);
-  slideMesh.position.set(0, slideY, 0);
-  g.add(slideMesh);
+  const halfL = dim.slideLength / 2;
+  const portLen = Math.min(0.44, dim.slideLength * 0.2);
+  const portCenterX = dim.slideLength * 0.05;
+  const portMinX = portCenterX - portLen / 2;
+  const portMaxX = portCenterX + portLen / 2;
+
+  // Front slide section ahead of ejection port
+  const frontLen = Math.max(0.35, halfL - portMaxX);
+  g.add(makeSlideSegment(frontLen, portMaxX + frontLen / 2));
+
+  // Rear slide section behind ejection port
+  const rearLen = Math.max(0.45, portMinX + halfL);
+  g.add(makeSlideSegment(rearLen, -halfL + rearLen / 2));
+
+  // Continuous left-side spine wall spanning the ejection port (-Z side)
+  const leftWallThick = dim.slideWidth * 0.22;
+  const leftBridgeGeo = createExtrudedRoundedRect(
+    portLen + 0.06,
+    dim.slideHeight - 0.012,
+    leftWallThick,
+    0.018,
+    0.008
+  );
+  const leftBridge = new THREE.Mesh(leftBridgeGeo, mats.primary);
+  leftBridge.position.set(portCenterX, slideY - 0.004, -hw + leftWallThick / 2);
+  g.add(leftBridge);
+
+  // Lower right rail lip under the ejection port (+Z side)
+  const rightLipH = dim.slideHeight * 0.32;
+  const rightLipThick = dim.slideWidth * 0.16;
+  const rightLipGeo = createExtrudedRoundedRect(
+    portLen + 0.06,
+    rightLipH,
+    rightLipThick,
+    0.012,
+    0.006
+  );
+  const rightLip = new THREE.Mesh(rightLipGeo, mats.primary);
+  rightLip.position.set(portCenterX, slideY - hh + rightLipH / 2, hw - rightLipThick / 2);
+  g.add(rightLip);
+
+  // Subtle extractor claw detail on right side behind ejection port
+  const extractorGeo = createExtrudedRoundedRect(0.24, 0.06, 0.025, 0.01, 0.004);
+  const extractorMesh = new THREE.Mesh(extractorGeo, mats.secondary);
+  extractorMesh.position.set(portMinX - 0.12, slideY + 0.03, hw + 0.003);
+  g.add(extractorMesh);
+
+  // Machined slide-stop notch accent on lower-left rail (-Z)
+  const notchGeo = new THREE.BoxGeometry(0.085, 0.055, 0.024);
+  const notchMesh = new THREE.Mesh(notchGeo, mats.grip);
+  notchMesh.position.set(portMinX - 0.04, slideY - hh + 0.03, -hw - 0.002);
+  g.add(notchMesh);
 
   // Rear cocking serration ribs (both sides)
   const serrationCount = variant === 'slide-aero-serrated' ? 7 : 5;
@@ -298,7 +459,7 @@ function buildSlideGroup(
   if (variant === 'slide-window-pro' || variant === 'slide-aero-serrated') {
     for (let i = 0; i < 4; i++) {
       const frontRib = new THREE.Mesh(ribGeo, mats.secondary);
-      const xPos = dim.slideLength * 0.24 + i * 0.06;
+      const xPos = dim.slideLength * 0.28 + i * 0.056;
       frontRib.position.set(xPos, slideY - 0.01, 0);
       if (variant === 'slide-aero-serrated') {
         frontRib.rotation.z = -0.18;
@@ -306,24 +467,31 @@ function buildSlideGroup(
       g.add(frontRib);
     }
 
-    // Recessed window bevel accents on flanks & top crown
-    const winGeo = createExtrudedRoundedRect(0.36, 0.11, dim.slideWidth + 0.026, 0.03, 0.008);
+    // Recessed window bevel accents on forward flanks & top crown (ahead of ejection port)
+    const winX = portMaxX + frontLen * 0.42;
+    const winGeo = createExtrudedRoundedRect(
+      Math.min(0.32, frontLen * 0.46),
+      0.11,
+      dim.slideWidth + 0.026,
+      0.03,
+      0.008
+    );
     const winMesh = new THREE.Mesh(winGeo, mats.secondary);
-    winMesh.position.set(dim.slideLength * 0.06, slideY + 0.02, 0);
+    winMesh.position.set(winX, slideY + 0.02, 0);
     g.add(winMesh);
 
     // Top lightening pocket
-    const topPocketGeo = createExtrudedRoundedRect(0.42, 0.025, dim.slideWidth * 0.46, 0.02, 0.005);
+    const topPocketGeo = createExtrudedRoundedRect(
+      Math.min(0.36, frontLen * 0.5),
+      0.025,
+      dim.slideWidth * 0.46,
+      0.02,
+      0.005
+    );
     const topPocket = new THREE.Mesh(topPocketGeo, mats.secondary);
-    topPocket.position.set(dim.slideLength * 0.14, slideY + hh + 0.006, 0);
+    topPocket.position.set(winX, slideY + hh + 0.006, 0);
     g.add(topPocket);
   }
-
-  // Side ejection port relief accent (visual cosmetic detail)
-  const portGeo = createExtrudedRoundedRect(0.34, 0.14, 0.03, 0.015, 0.004);
-  const portMesh = new THREE.Mesh(portGeo, mats.secondary);
-  portMesh.position.set(-0.06, slideY + 0.04, hw + 0.004);
-  g.add(portMesh);
 
   // Rear slide backplate
   const backGeo = createExtrudedRoundedRect(0.03, dim.slideHeight * 0.84, dim.slideWidth * 0.82, 0.02, 0.005);
@@ -333,6 +501,74 @@ function buildSlideGroup(
 
   tagSlot(g, 'SLIDE');
   return g;
+}
+
+function attachSlideLaserEngraving(
+  slideGroup: THREE.Group,
+  dim: PlatformDimensions,
+  text: string,
+  fontStyle: 'sans' | 'serif' | 'mono'
+): void {
+  const clean = text.trim().slice(0, 22);
+  if (!clean || dim.isTubularReceiver) return;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const fontFamily =
+    fontStyle === 'serif'
+      ? 'Georgia, "Times New Roman", serif'
+      : fontStyle === 'mono'
+        ? '"JetBrains Mono", ui-monospace, monospace'
+        : 'Inter, system-ui, sans-serif';
+
+  ctx.font = `700 40px ${fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // Etched dark recessed shadow + satin laser-ablated metallic highlight
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+  ctx.fillText(clean.toUpperCase(), canvas.width / 2 + 1.5, canvas.height / 2 + 1.5);
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.92)';
+  ctx.fillText(clean.toUpperCase(), canvas.width / 2, canvas.height / 2);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    roughness: 0.35,
+    metalness: 0.72,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
+
+  const planeW = Math.min(dim.slideLength * 0.44, 0.95);
+  const planeH = dim.slideHeight * 0.38;
+  const planeGeo = new THREE.PlaneGeometry(planeW, planeH);
+  const slideY = 0.14 + dim.slideHeight * 0.52;
+  const xPos = -dim.slideLength * 0.04;
+  const zOffset = dim.slideWidth * 0.5 + 0.015;
+
+  const leftDecal = new THREE.Mesh(planeGeo, mat);
+  leftDecal.position.set(xPos, slideY, zOffset);
+  leftDecal.userData = { slot: 'SLIDE', skipXrayEdge: true };
+  leftDecal.castShadow = false;
+
+  const rightDecal = new THREE.Mesh(planeGeo, mat);
+  rightDecal.position.set(xPos, slideY, -zOffset);
+  rightDecal.rotation.y = Math.PI;
+  rightDecal.userData = { slot: 'SLIDE', skipXrayEdge: true };
+  rightDecal.castShadow = false;
+
+  slideGroup.add(leftDecal, rightDecal);
 }
 
 function buildBarrelGroup(
@@ -368,12 +604,28 @@ function buildBarrelGroup(
   barrelMesh.position.set(startX, barrelY, 0);
   g.add(barrelMesh);
 
-  // Exposed chamber hood block visible through top relief
+  // Exposed chamber hood block aligned cleanly with the machined slide ejection port
   if (!dim.isTubularReceiver) {
-    const hoodGeo = createExtrudedRoundedRect(0.42, 0.16, dim.slideWidth * 0.72, 0.02, 0.008);
+    const portLen = Math.min(0.44, dim.slideLength * 0.2);
+    const portCenterX = dim.slideLength * 0.05;
+    const hoodLen = portLen - 0.024;
+    const hoodGeo = createExtrudedRoundedRect(hoodLen, 0.185, dim.slideWidth * 0.68, 0.02, 0.008);
     const hoodMesh = new THREE.Mesh(hoodGeo, mats.primary);
-    hoodMesh.position.set(-0.08, barrelY + 0.075, 0);
+    hoodMesh.position.set(portCenterX, barrelY + 0.068, 0);
     g.add(hoodMesh);
+
+    // Dark recessed empty chamber throat opening at the rear breech face (revealed during chamber check)
+    const throatGeo = new THREE.CylinderGeometry(r * 0.72, r * 0.72, 0.05, 18);
+    throatGeo.rotateZ(Math.PI / 2);
+    const throatMesh = new THREE.Mesh(throatGeo, mats.grip);
+    throatMesh.position.set(portCenterX - hoodLen * 0.5 - 0.012, barrelY + 0.005, 0);
+    g.add(throatMesh);
+
+    // Subtle machined lower locking lug beneath chamber hood
+    const lugGeo = createExtrudedRoundedRect(0.24, 0.11, dim.slideWidth * 0.42, 0.012, 0.005);
+    const lugMesh = new THREE.Mesh(lugGeo, mats.secondary);
+    lugMesh.position.set(portCenterX - 0.02, barrelY - 0.085, 0);
+    g.add(lugMesh);
   }
 
   // Fluting accent ridges for fluted/threaded match barrels
@@ -487,6 +739,50 @@ function buildMuzzleGroup(
       slot.rotation.x = (i * Math.PI) / 3;
       g.add(slot);
     }
+  }
+
+  // Machined internal baffle cross-section stack (revealed in X-Ray diagnostic mode)
+  if (variant === 'muzzle-linear-brake' || variant === 'muzzle-dual-comp') {
+    const bafflesGroup = new THREE.Group();
+    bafflesGroup.name = 'suppressor-baffles';
+    bafflesGroup.visible = false;
+    const baffleMat = new THREE.MeshStandardMaterial({
+      color: '#F59E0B',
+      emissive: '#D97706',
+      emissiveIntensity: 0.45,
+      metalness: 0.78,
+      roughness: 0.28,
+      side: THREE.DoubleSide,
+    });
+    const count = variant === 'muzzle-linear-brake' ? 5 : 3;
+    const spacing = variant === 'muzzle-linear-brake' ? 0.095 : 0.11;
+    const baffleR = dim.barrelRadius * (variant === 'muzzle-linear-brake' ? 1.24 : 1.05);
+
+    for (let i = 0; i < count; i++) {
+      const coneGeo = new THREE.ConeGeometry(baffleR, 0.075, 18, 1, true);
+      coneGeo.rotateZ(Math.PI / 2);
+      const cone = new THREE.Mesh(coneGeo, baffleMat);
+      cone.position.set(startX + 0.1 + i * spacing, barrelY, 0);
+      cone.userData = { slot: 'MUZZLE', skipXrayEdge: true };
+      bafflesGroup.add(cone);
+
+      const spacerGeo = new THREE.CylinderGeometry(
+        baffleR * 0.98,
+        baffleR * 0.98,
+        0.022,
+        18,
+        1,
+        true
+      );
+      spacerGeo.rotateZ(Math.PI / 2);
+      const spacer = new THREE.Mesh(spacerGeo, baffleMat);
+      spacer.position.set(startX + 0.07 + i * spacing, barrelY, 0);
+      spacer.userData = { slot: 'MUZZLE', skipXrayEdge: true };
+      bafflesGroup.add(spacer);
+    }
+
+    g.userData.suppressorBafflesGroup = bafflesGroup;
+    g.add(bafflesGroup);
   }
 
   tagSlot(g, 'MUZZLE');
@@ -738,12 +1034,57 @@ function buildMagGroup(
   const baseX = backX - gH * tanA + gD * 0.5;
   const baseY = -gH - 0.06;
 
-  // Inner metallic magazine body sleeve (visible in exploded or X-Ray views)
-  const sleeveGeo = createExtrudedRoundedRect(gD * 0.74, gH * 0.85, dim.gripWidth * 0.68, 0.02, 0.006);
+  // Inner metallic magazine body sleeve (visible when magazine drops or in exploded/X-Ray views)
+  const sleeveGeo = createExtrudedRoundedRect(gD * 0.74, gH * 0.92, dim.gripWidth * 0.68, 0.02, 0.006);
   const sleeve = new THREE.Mesh(sleeveGeo, mats.secondary);
-  sleeve.position.set(baseX + gH * 0.42 * tanA, baseY + gH * 0.44, 0);
+  sleeve.position.set(baseX + gH * 0.45 * tanA, baseY + gH * 0.47, 0);
   sleeve.rotation.z = -dim.gripAngle;
   g.add(sleeve);
+
+  // Witness-hole round indicator dots on side of magazine body
+  const witnessDotMat = new THREE.MeshStandardMaterial({
+    color: '#D4AF37',
+    metalness: 0.88,
+    roughness: 0.24,
+  });
+  for (let i = 0; i < 3; i++) {
+    const t = 0.25 + i * 0.24;
+    const dotGeo = new THREE.CylinderGeometry(0.018, 0.018, dim.gripWidth * 0.71, 10);
+    dotGeo.rotateX(Math.PI / 2);
+    const dot = new THREE.Mesh(dotGeo, witnessDotMat);
+    dot.position.set(baseX + gH * t * tanA, baseY + gH * t, 0);
+    dot.userData = { slot: 'MAG', skipXrayEdge: true };
+    g.add(dot);
+  }
+
+  // Visible brass dummy top cartridge seated under magazine feed lips (revealed on Mag Drop)
+  const topX = baseX + gH * 0.92 * tanA;
+  const topY = baseY + gH * 0.94;
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: '#D4AF37',
+    metalness: 0.92,
+    roughness: 0.2,
+  });
+  const copperMat = new THREE.MeshStandardMaterial({
+    color: '#B87333',
+    metalness: 0.88,
+    roughness: 0.24,
+  });
+  const caseGeo = new THREE.CylinderGeometry(0.044, 0.046, 0.22, 14);
+  caseGeo.rotateZ(Math.PI / 2);
+  const brassCase = new THREE.Mesh(caseGeo, brassMat);
+  brassCase.position.set(topX - 0.02, topY + 0.02, 0);
+  brassCase.rotation.z = 0.08;
+  brassCase.userData = { slot: 'MAG', skipXrayEdge: true };
+
+  const noseGeo = new THREE.SphereGeometry(0.043, 14, 12);
+  noseGeo.scale(1.65, 0.96, 0.96);
+  const copperNose = new THREE.Mesh(noseGeo, copperMat);
+  copperNose.position.set(topX + 0.1, topY + 0.03, 0);
+  copperNose.rotation.z = 0.08;
+  copperNose.userData = { slot: 'MAG', skipXrayEdge: true };
+
+  g.add(brassCase, copperNose);
 
   const extHeight =
     variant === 'mag-plus5-comp' ? 0.36 : variant === 'mag-plus2-billet' ? 0.2 : 0.085;
@@ -877,6 +1218,53 @@ function buildAccessoryGroup(
     const paddle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, dim.slideWidth * 0.94), mats.secondary);
     paddle.position.set(railX - 0.3, railY - 0.12, 0);
     g.add(paddle);
+
+    // Animated volumetric tactical LED weapon light beam (visible when enabled, dramatic in Low-Light mode)
+    const beamGroup = new THREE.Group();
+    beamGroup.name = 'weapon-light-beam';
+
+    const emitterGlow = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.088, 0.088, 0.014, 20).rotateZ(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: '#F8FAFC' })
+    );
+    emitterGlow.position.set(railX + 0.575, railY - 0.14, 0);
+    emitterGlow.userData = { slot: 'ACCESSORY', skipXrayEdge: true };
+
+    const beamLen = 3.2;
+    const coneGeo = new THREE.ConeGeometry(0.76, beamLen, 28, 1, true);
+    coneGeo.rotateZ(Math.PI / 2);
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: '#E0F2FE',
+      transparent: true,
+      opacity: 0.16,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const outerCone = new THREE.Mesh(coneGeo, coneMat);
+    outerCone.position.set(railX + 0.57 + beamLen * 0.5, railY - 0.14, 0);
+    outerCone.userData = { slot: 'ACCESSORY', skipXrayEdge: true };
+
+    const coreGeo = new THREE.ConeGeometry(0.28, beamLen * 0.86, 20, 1, true);
+    coreGeo.rotateZ(Math.PI / 2);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: '#FFFFFF',
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const innerCone = new THREE.Mesh(coreGeo, coreMat);
+    innerCone.position.set(railX + 0.57 + beamLen * 0.43, railY - 0.14, 0);
+    innerCone.userData = { slot: 'ACCESSORY', skipXrayEdge: true };
+
+    const spotLight = new THREE.PointLight('#E0F2FE', 2.4, 5.5, 1.6);
+    spotLight.position.set(railX + 1.05, railY - 0.14, 0);
+
+    beamGroup.add(emitterGlow, outerCone, innerCone, spotLight);
+    g.userData.weaponLightBeam = beamGroup;
+    g.add(beamGroup);
   } else if (variant === 'acc-laser-module') {
     const pod = new THREE.Mesh(
       createExtrudedRoundedRect(0.56, 0.17, dim.slideWidth * 0.78, 0.03, 0.012),
@@ -891,6 +1279,30 @@ function buildAccessoryGroup(
     );
     emitter.position.set(railX + 0.32, railY - 0.11, 0);
     g.add(emitter);
+
+    // Crisp visible green/indigo aiming laser beam ray
+    const beamGroup = new THREE.Group();
+    beamGroup.name = 'weapon-light-beam';
+    const laserLen = 3.8;
+    const laserGeo = new THREE.CylinderGeometry(0.008, 0.008, laserLen, 10);
+    laserGeo.rotateZ(Math.PI / 2);
+    const laserMat = new THREE.MeshBasicMaterial({
+      color: '#10B981',
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const laserRay = new THREE.Mesh(laserGeo, laserMat);
+    laserRay.position.set(railX + 0.34 + laserLen * 0.5, railY - 0.11, 0);
+    laserRay.userData = { slot: 'ACCESSORY', skipXrayEdge: true };
+
+    const laserGlow = new THREE.PointLight('#34D399', 1.1, 3.2);
+    laserGlow.position.set(railX + 0.55, railY - 0.11, 0);
+
+    beamGroup.add(laserRay, laserGlow);
+    g.userData.weaponLightBeam = beamGroup;
+    g.add(beamGroup);
   } else {
     // Indexed competition side thumb pedestal
     const mount = new THREE.Mesh(
@@ -911,6 +1323,14 @@ function buildAccessoryGroup(
   }
 
   tagSlot(g, 'ACCESSORY');
+  // Disable shadow casting on volumetric light cones/laser rays
+  const beam = g.userData.weaponLightBeam as THREE.Group | undefined;
+  if (beam) {
+    beam.traverse((c) => {
+      c.castShadow = false;
+      c.receiveShadow = false;
+    });
+  }
   return g;
 }
 
@@ -919,8 +1339,17 @@ export function buildPlatformModel(params: {
   equipped: Record<SlotCategory, string | null>;
   previewComponentId: string | null;
   materialPool: StudioMaterialPool;
+  slideEngravingText?: string;
+  slideEngravingFont?: 'sans' | 'serif' | 'mono';
 }): BuiltPlatformModel {
-  const { platformId, equipped, previewComponentId, materialPool } = params;
+  const {
+    platformId,
+    equipped,
+    previewComponentId,
+    materialPool,
+    slideEngravingText = '',
+    slideEngravingFont = 'sans',
+  } = params;
   const platform = PLATFORMS[platformId];
   const dim = platform.dimensions;
 
@@ -952,7 +1381,12 @@ export function buildPlatformModel(params: {
     }],
     ['SLIDE', () => {
       const v = getVariant('SLIDE');
-      return v ? buildSlideGroup(dim, v, materialPool) : null;
+      if (!v) return null;
+      const sg = buildSlideGroup(dim, v, materialPool);
+      if (slideEngravingText.trim()) {
+        attachSlideLaserEngraving(sg, dim, slideEngravingText, slideEngravingFont);
+      }
+      return sg;
     }],
     ['BARREL', () => {
       return barrelVariant ? buildBarrelGroup(dim, barrelVariant, materialPool) : null;
@@ -995,11 +1429,18 @@ export function buildPlatformModel(params: {
     clickTargets.push(group);
   }
 
+  // Temporarily hide volumetric weapon light beam while computing clean bounding box centering
+  const weaponLightBeam =
+    (slotGroups.ACCESSORY?.userData.weaponLightBeam as THREE.Group | undefined) ?? null;
+  if (weaponLightBeam) weaponLightBeam.visible = false;
+
   // Center the model cleanly above the studio ground plane (y = 0)
   const box = new THREE.Box3().setFromObject(root);
   const center = new THREE.Vector3();
   box.getCenter(center);
   root.position.set(-center.x, -box.min.y + 0.36, -center.z);
+
+  if (weaponLightBeam) weaponLightBeam.visible = true;
 
   // Subtle CAD wireframe edge overlay group for X-Ray visual mode
   const xrayEdgesGroup = new THREE.Group();
@@ -1016,12 +1457,20 @@ export function buildPlatformModel(params: {
     const slotEdges = new THREE.Group();
     slotEdges.userData.slot = slot;
     group.traverse((child) => {
-      if (child instanceof THREE.Mesh && child.geometry) {
+      if (child instanceof THREE.Mesh && child.geometry && !child.userData.skipXrayEdge) {
         const edgesGeo = new THREE.EdgesGeometry(child.geometry, 28);
         const lines = new THREE.LineSegments(edgesGeo, edgeMat);
-        lines.position.copy(child.position);
-        lines.rotation.copy(child.rotation);
-        lines.scale.copy(child.scale);
+        // Preserve nested subgroup hierarchy transforms relative to slot group
+        child.updateMatrix();
+        if (child.parent && child.parent !== group) {
+          child.parent.updateMatrix();
+          const relMat = new THREE.Matrix4().multiplyMatrices(child.parent.matrix, child.matrix);
+          relMat.decompose(lines.position, lines.quaternion, lines.scale);
+        } else {
+          lines.position.copy(child.position);
+          lines.rotation.copy(child.rotation);
+          lines.scale.copy(child.scale);
+        }
         slotEdges.add(lines);
       }
     });
@@ -1030,7 +1479,34 @@ export function buildPlatformModel(params: {
   }
   root.add(xrayEdgesGroup);
 
-  return { root, slotGroups, xrayEdgesGroup, clickTargets };
+  const slideStopPivot =
+    (slotGroups.FRAME?.userData.slideStopPivot as THREE.Group | undefined) ?? null;
+  const boltSubgroup =
+    (slotGroups.SLIDE?.userData.boltSubgroup as THREE.Group | undefined) ?? null;
+  const suppressorBafflesGroup =
+    (slotGroups.MUZZLE?.userData.suppressorBafflesGroup as THREE.Group | undefined) ?? null;
+
+  // Unit vector pointing downward along grip magwell angle for smooth magazine drop
+  const magDropVector = new THREE.Vector3(
+    -Math.sin(dim.gripAngle),
+    -Math.cos(dim.gripAngle),
+    0
+  ).normalize();
+
+  const mechanics: PlatformMechanics = {
+    isTubularReceiver: Boolean(dim.isTubularReceiver),
+    slideLockTravel: dim.isTubularReceiver ? 0.44 : dim.slideLength * 0.34,
+    barrelPivotX: dim.slideLength * 0.05,
+    barrelPivotY: 0.14 + dim.slideHeight * 0.56,
+    slideStopPivot,
+    boltSubgroup,
+    magDropVector,
+    magDropTravel: dim.gripHeight * 0.92,
+    weaponLightBeam,
+    suppressorBafflesGroup,
+  };
+
+  return { root, slotGroups, xrayEdgesGroup, clickTargets, mechanics };
 }
 
 export function getSlotFocusOffset(slot: SlotCategory): {

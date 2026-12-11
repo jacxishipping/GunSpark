@@ -7,6 +7,9 @@ import { formatCurrency, formatWeight } from '../../lib/utils/cn';
 import { useBuildStore } from '../../stores/build-store';
 import { useCustomizationStore } from '../../stores/customization-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
+import { useVaultStore } from '../../stores/vault-store';
+import { VAULT_LOCATIONS } from '../../types/vault';
+import { captureStudioSnapshot } from '../three/viewport-capture';
 
 interface SaveBuildDialogProps {
   open: boolean;
@@ -23,12 +26,14 @@ export const SaveBuildDialog: React.FC<SaveBuildDialogProps> = ({ open, onOpenCh
   const setActiveBuildMeta = useCustomizationStore((s) => s.setActiveBuildMeta);
 
   const saveBuild = useBuildStore((s) => s.saveBuild);
+  const saveVaultFirearm = useVaultStore((s) => s.saveFirearm);
   const unitSystem = usePreferencesStore((s) => s.unitSystem);
   const pushToast = usePreferencesStore((s) => s.pushToast);
 
   const [name, setName] = useState(activeBuildName);
   const [notes, setNotes] = useState('');
   const [saveAsNew, setSaveAsNew] = useState(!activeBuildId);
+  const [alsoStoreInVault, setAlsoStoreInVault] = useState(true);
 
   useEffect(() => {
     if (open) {
@@ -60,8 +65,33 @@ export const SaveBuildDialog: React.FC<SaveBuildDialogProps> = ({ open, onOpenCh
     });
 
     setActiveBuildMeta(saved.id, saved.name);
+
+    if (alsoStoreInVault) {
+      const snap = captureStudioSnapshot();
+      const today = new Date().toISOString().slice(0, 10);
+      saveVaultFirearm({
+        nickname: trimmed,
+        manufacturer: 'True Precision',
+        modelName: PLATFORMS[platformId].name,
+        caliber: platformId === 'rimfire' ? '.22 LR' : '9mm Luger',
+        storageLocation: VAULT_LOCATIONS[0],
+        status: 'stored',
+        condition: 'Factory New',
+        roundCount: 0,
+        purchasePrice: Math.round(stats.totalMsrp),
+        acquiredDate: today,
+        lastCleanedAt: today,
+        notes: notes.trim() || undefined,
+        thumbnailDataUrl: snap && snap.length <= 2_700_000 ? snap : null,
+        platformId,
+        globalFinish,
+        equipped,
+        slotFinishes,
+      });
+    }
+
     pushToast({
-      title: 'Build saved to library',
+      title: alsoStoreInVault ? 'Saved to Builds & Gun Vault' : 'Build saved to library',
       description: `${saved.name} (${formatCurrency(stats.totalMsrp)})`,
       tone: 'success',
     });
@@ -144,6 +174,16 @@ export const SaveBuildDialog: React.FC<SaveBuildDialogProps> = ({ open, onOpenCh
                 Save as a separate new build entry
               </label>
             )}
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-[#111827]">
+              <input
+                type="checkbox"
+                checked={alsoStoreInVault}
+                onChange={(e) => setAlsoStoreInVault(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-[#CBD5E1] text-[#6366F1] focus:ring-[#6366F1]"
+              />
+              Also store this firearm in my Gun Vault
+            </label>
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <Dialog.Close asChild>

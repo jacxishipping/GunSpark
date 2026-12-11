@@ -8,10 +8,23 @@ import {
   savedBuilds,
   sharedBuilds,
   users,
+  vaultAmmo,
+  vaultFirearms,
+  vaultMaintenanceLogs,
 } from './schema.ts';
 import type { SavedBuild } from '../types/build.ts';
 import type { CatalogComponent, GeometryVariant, SlotCategory } from '../types/component.ts';
 import type { FinishDefinition, FinishId, PlatformId } from '../types/platform.ts';
+import type {
+  VaultFirearm,
+  VaultFirearmCondition,
+  VaultFirearmStatus,
+} from '../types/vault.ts';
+import type {
+  VaultAmmoLot,
+  VaultMaintenanceLog,
+  VaultMaintenanceLogType,
+} from '../types/vault-logistics.ts';
 import { calculateBuildStatistics } from '../lib/statistics/calculate-stats.ts';
 
 export async function getOrCreateUser(uid: string, email: string, displayName?: string | null) {
@@ -768,5 +781,435 @@ export async function listUserQuoteRequests(uid: string) {
   } catch (error) {
     console.error('Failed to list user quote requests:', error);
     throw new Error('Failed to load quote history from database.', { cause: error });
+  }
+}
+
+// =========================================================================
+// Personal Gun Vault Inventory (Owner-Scoped)
+// =========================================================================
+
+export async function listUserVaultFirearms(uid: string): Promise<VaultFirearm[]> {
+  try {
+    const rows = await db
+      .select({
+        id: vaultFirearms.id,
+        nickname: vaultFirearms.nickname,
+        manufacturer: vaultFirearms.manufacturer,
+        modelName: vaultFirearms.modelName,
+        caliber: vaultFirearms.caliber,
+        serialNumber: vaultFirearms.serialNumber,
+        storageLocation: vaultFirearms.storageLocation,
+        status: vaultFirearms.status,
+        condition: vaultFirearms.condition,
+        roundCount: vaultFirearms.roundCount,
+        purchasePrice: vaultFirearms.purchasePrice,
+        acquiredDate: vaultFirearms.acquiredDate,
+        lastCleanedAt: vaultFirearms.lastCleanedAt,
+        notes: vaultFirearms.notes,
+        isFavorite: vaultFirearms.isFavorite,
+        thumbnailDataUrl: vaultFirearms.thumbnailDataUrl,
+        platformId: vaultFirearms.platformId,
+        globalFinish: vaultFirearms.globalFinish,
+        equippedJson: vaultFirearms.equippedJson,
+        slotFinishesJson: vaultFirearms.slotFinishesJson,
+        createdAt: vaultFirearms.createdAt,
+        updatedAt: vaultFirearms.updatedAt,
+      })
+      .from(vaultFirearms)
+      .innerJoin(users, eq(vaultFirearms.userId, users.id))
+      .where(eq(users.uid, uid))
+      .orderBy(desc(vaultFirearms.isFavorite), desc(vaultFirearms.updatedAt));
+
+    return rows.map((row) => ({
+      id: row.id,
+      nickname: row.nickname,
+      manufacturer: row.manufacturer,
+      modelName: row.modelName,
+      caliber: row.caliber,
+      serialNumber: row.serialNumber ?? undefined,
+      storageLocation: row.storageLocation,
+      status: row.status as VaultFirearmStatus,
+      condition: row.condition as VaultFirearmCondition,
+      roundCount: row.roundCount,
+      purchasePrice: row.purchasePrice ?? undefined,
+      acquiredDate: row.acquiredDate ?? undefined,
+      lastCleanedAt: row.lastCleanedAt ?? undefined,
+      notes: row.notes ?? undefined,
+      isFavorite: row.isFavorite,
+      thumbnailDataUrl: row.thumbnailDataUrl ?? null,
+      platformId: row.platformId as PlatformId,
+      globalFinish: row.globalFinish as FinishId,
+      equipped: row.equippedJson as Record<SlotCategory, string | null>,
+      slotFinishes: row.slotFinishesJson as Partial<Record<SlotCategory, FinishId>>,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    }));
+  } catch (error) {
+    console.error('Failed to list user vault firearms:', error);
+    throw new Error('Failed to load Gun Vault inventory from database.', { cause: error });
+  }
+}
+
+export async function upsertUserVaultFirearm(
+  userId: number,
+  item: VaultFirearm
+): Promise<VaultFirearm> {
+  try {
+    const existing = await db
+      .select({ id: vaultFirearms.id, userId: vaultFirearms.userId })
+      .from(vaultFirearms)
+      .where(eq(vaultFirearms.id, item.id))
+      .limit(1);
+
+    if (existing.length > 0 && existing[0].userId !== userId) {
+      throw new Error('You do not have permission to modify this vault entry.');
+    }
+
+    const now = new Date();
+    const [row] = await db
+      .insert(vaultFirearms)
+      .values({
+        id: item.id,
+        userId,
+        nickname: item.nickname,
+        manufacturer: item.manufacturer,
+        modelName: item.modelName,
+        caliber: item.caliber,
+        serialNumber: item.serialNumber ?? null,
+        storageLocation: item.storageLocation,
+        status: item.status,
+        condition: item.condition,
+        roundCount: Math.max(0, Math.round(item.roundCount)),
+        purchasePrice:
+          item.purchasePrice !== undefined ? Math.max(0, Math.round(item.purchasePrice)) : null,
+        acquiredDate: item.acquiredDate ?? null,
+        lastCleanedAt: item.lastCleanedAt ?? null,
+        notes: item.notes ?? null,
+        isFavorite: Boolean(item.isFavorite),
+        thumbnailDataUrl: item.thumbnailDataUrl ?? null,
+        platformId: item.platformId,
+        globalFinish: item.globalFinish,
+        equippedJson: item.equipped,
+        slotFinishesJson: item.slotFinishes as Record<string, string>,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: vaultFirearms.id,
+        set: {
+          nickname: item.nickname,
+          manufacturer: item.manufacturer,
+          modelName: item.modelName,
+          caliber: item.caliber,
+          serialNumber: item.serialNumber ?? null,
+          storageLocation: item.storageLocation,
+          status: item.status,
+          condition: item.condition,
+          roundCount: Math.max(0, Math.round(item.roundCount)),
+          purchasePrice:
+            item.purchasePrice !== undefined ? Math.max(0, Math.round(item.purchasePrice)) : null,
+          acquiredDate: item.acquiredDate ?? null,
+          lastCleanedAt: item.lastCleanedAt ?? null,
+          notes: item.notes ?? null,
+          isFavorite: Boolean(item.isFavorite),
+          thumbnailDataUrl: item.thumbnailDataUrl ?? null,
+          platformId: item.platformId,
+          globalFinish: item.globalFinish,
+          equippedJson: item.equipped,
+          slotFinishesJson: item.slotFinishes as Record<string, string>,
+          updatedAt: now,
+        },
+      })
+      .returning();
+
+    return {
+      id: row.id,
+      nickname: row.nickname,
+      manufacturer: row.manufacturer,
+      modelName: row.modelName,
+      caliber: row.caliber,
+      serialNumber: row.serialNumber ?? undefined,
+      storageLocation: row.storageLocation,
+      status: row.status as VaultFirearmStatus,
+      condition: row.condition as VaultFirearmCondition,
+      roundCount: row.roundCount,
+      purchasePrice: row.purchasePrice ?? undefined,
+      acquiredDate: row.acquiredDate ?? undefined,
+      lastCleanedAt: row.lastCleanedAt ?? undefined,
+      notes: row.notes ?? undefined,
+      isFavorite: row.isFavorite,
+      thumbnailDataUrl: row.thumbnailDataUrl ?? null,
+      platformId: row.platformId as PlatformId,
+      globalFinish: row.globalFinish as FinishId,
+      equipped: row.equippedJson as Record<SlotCategory, string | null>,
+      slotFinishes: row.slotFinishesJson as Partial<Record<SlotCategory, FinishId>>,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('permission')) {
+      throw error;
+    }
+    console.error('Failed to upsert vault firearm:', error);
+    throw new Error('Failed to save firearm to Gun Vault.', { cause: error });
+  }
+}
+
+export async function deleteUserVaultFirearm(
+  userId: number,
+  firearmId: string
+): Promise<boolean> {
+  try {
+    const deleted = await db
+      .delete(vaultFirearms)
+      .where(and(eq(vaultFirearms.id, firearmId), eq(vaultFirearms.userId, userId)))
+      .returning({ id: vaultFirearms.id });
+    return deleted.length > 0;
+  } catch (error) {
+    console.error('Failed to delete vault firearm:', error);
+    throw new Error('Failed to remove firearm from Gun Vault.', { cause: error });
+  }
+}
+
+// =========================================================================
+// Gun Vault Ammunition Inventory (Owner-Scoped)
+// =========================================================================
+
+export async function listUserVaultAmmo(uid: string): Promise<VaultAmmoLot[]> {
+  try {
+    const rows = await db
+      .select({
+        id: vaultAmmo.id,
+        caliber: vaultAmmo.caliber,
+        brand: vaultAmmo.brand,
+        grain: vaultAmmo.grain,
+        bulletType: vaultAmmo.bulletType,
+        roundsOnHand: vaultAmmo.roundsOnHand,
+        costPerBox: vaultAmmo.costPerBox,
+        boxSize: vaultAmmo.boxSize,
+        storageLocation: vaultAmmo.storageLocation,
+        notes: vaultAmmo.notes,
+        updatedAt: vaultAmmo.updatedAt,
+      })
+      .from(vaultAmmo)
+      .innerJoin(users, eq(vaultAmmo.userId, users.id))
+      .where(eq(users.uid, uid))
+      .orderBy(desc(vaultAmmo.updatedAt));
+
+    return rows.map((row) => ({
+      id: row.id,
+      caliber: row.caliber,
+      brand: row.brand,
+      grain: row.grain,
+      bulletType: row.bulletType,
+      roundsOnHand: row.roundsOnHand,
+      costPerBox: Number(row.costPerBox),
+      boxSize: row.boxSize,
+      storageLocation: row.storageLocation,
+      notes: row.notes ?? undefined,
+      updatedAt: row.updatedAt.toISOString(),
+    }));
+  } catch (error) {
+    console.error('Failed to list vault ammo:', error);
+    throw new Error('Failed to load ammunition inventory from database.', { cause: error });
+  }
+}
+
+export async function upsertUserVaultAmmo(
+  userId: number,
+  lot: VaultAmmoLot
+): Promise<VaultAmmoLot> {
+  try {
+    const existing = await db
+      .select({ id: vaultAmmo.id, userId: vaultAmmo.userId })
+      .from(vaultAmmo)
+      .where(eq(vaultAmmo.id, lot.id))
+      .limit(1);
+
+    if (existing.length > 0 && existing[0].userId !== userId) {
+      throw new Error('You do not have permission to modify this ammo entry.');
+    }
+
+    const now = new Date();
+    const [row] = await db
+      .insert(vaultAmmo)
+      .values({
+        id: lot.id,
+        userId,
+        caliber: lot.caliber,
+        brand: lot.brand,
+        grain: Math.max(1, Math.round(lot.grain)),
+        bulletType: lot.bulletType,
+        roundsOnHand: Math.max(0, Math.round(lot.roundsOnHand)),
+        costPerBox: Math.max(0, lot.costPerBox),
+        boxSize: Math.max(1, Math.round(lot.boxSize)),
+        storageLocation: lot.storageLocation,
+        notes: lot.notes ?? null,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: vaultAmmo.id,
+        set: {
+          caliber: lot.caliber,
+          brand: lot.brand,
+          grain: Math.max(1, Math.round(lot.grain)),
+          bulletType: lot.bulletType,
+          roundsOnHand: Math.max(0, Math.round(lot.roundsOnHand)),
+          costPerBox: Math.max(0, lot.costPerBox),
+          boxSize: Math.max(1, Math.round(lot.boxSize)),
+          storageLocation: lot.storageLocation,
+          notes: lot.notes ?? null,
+          updatedAt: now,
+        },
+      })
+      .returning();
+
+    return {
+      id: row.id,
+      caliber: row.caliber,
+      brand: row.brand,
+      grain: row.grain,
+      bulletType: row.bulletType,
+      roundsOnHand: row.roundsOnHand,
+      costPerBox: Number(row.costPerBox),
+      boxSize: row.boxSize,
+      storageLocation: row.storageLocation,
+      notes: row.notes ?? undefined,
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('permission')) {
+      throw error;
+    }
+    console.error('Failed to upsert vault ammo:', error);
+    throw new Error('Failed to save ammunition inventory.', { cause: error });
+  }
+}
+
+export async function deleteUserVaultAmmo(userId: number, ammoId: string): Promise<boolean> {
+  try {
+    const deleted = await db
+      .delete(vaultAmmo)
+      .where(and(eq(vaultAmmo.id, ammoId), eq(vaultAmmo.userId, userId)))
+      .returning({ id: vaultAmmo.id });
+    return deleted.length > 0;
+  } catch (error) {
+    console.error('Failed to delete vault ammo:', error);
+    throw new Error('Failed to remove ammunition lot.', { cause: error });
+  }
+}
+
+// =========================================================================
+// Gun Vault Maintenance & Spring/Battery Logbook (Owner-Scoped)
+// =========================================================================
+
+export async function listUserVaultMaintenance(uid: string): Promise<VaultMaintenanceLog[]> {
+  try {
+    const rows = await db
+      .select({
+        id: vaultMaintenanceLogs.id,
+        firearmId: vaultMaintenanceLogs.firearmId,
+        logType: vaultMaintenanceLogs.logType,
+        loggedDate: vaultMaintenanceLogs.loggedDate,
+        nextDueDate: vaultMaintenanceLogs.nextDueDate,
+        roundCountAtLog: vaultMaintenanceLogs.roundCountAtLog,
+        notes: vaultMaintenanceLogs.notes,
+        createdAt: vaultMaintenanceLogs.createdAt,
+      })
+      .from(vaultMaintenanceLogs)
+      .innerJoin(users, eq(vaultMaintenanceLogs.userId, users.id))
+      .where(eq(users.uid, uid))
+      .orderBy(desc(vaultMaintenanceLogs.createdAt));
+
+    return rows.map((row) => ({
+      id: row.id,
+      firearmId: row.firearmId,
+      logType: row.logType as VaultMaintenanceLogType,
+      loggedDate: row.loggedDate,
+      nextDueDate: row.nextDueDate ?? undefined,
+      roundCountAtLog: row.roundCountAtLog,
+      notes: row.notes ?? undefined,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  } catch (error) {
+    console.error('Failed to list vault maintenance logs:', error);
+    throw new Error('Failed to load maintenance logbook from database.', { cause: error });
+  }
+}
+
+export async function upsertUserVaultMaintenance(
+  userId: number,
+  log: VaultMaintenanceLog
+): Promise<VaultMaintenanceLog> {
+  try {
+    const existing = await db
+      .select({ id: vaultMaintenanceLogs.id, userId: vaultMaintenanceLogs.userId })
+      .from(vaultMaintenanceLogs)
+      .where(eq(vaultMaintenanceLogs.id, log.id))
+      .limit(1);
+
+    if (existing.length > 0 && existing[0].userId !== userId) {
+      throw new Error('You do not have permission to modify this maintenance log.');
+    }
+
+    const now = new Date();
+    const [row] = await db
+      .insert(vaultMaintenanceLogs)
+      .values({
+        id: log.id,
+        userId,
+        firearmId: log.firearmId,
+        logType: log.logType,
+        loggedDate: log.loggedDate,
+        nextDueDate: log.nextDueDate ?? null,
+        roundCountAtLog: Math.max(0, Math.round(log.roundCountAtLog)),
+        notes: log.notes ?? null,
+        createdAt: now,
+      })
+      .onConflictDoUpdate({
+        target: vaultMaintenanceLogs.id,
+        set: {
+          firearmId: log.firearmId,
+          logType: log.logType,
+          loggedDate: log.loggedDate,
+          nextDueDate: log.nextDueDate ?? null,
+          roundCountAtLog: Math.max(0, Math.round(log.roundCountAtLog)),
+          notes: log.notes ?? null,
+        },
+      })
+      .returning();
+
+    return {
+      id: row.id,
+      firearmId: row.firearmId,
+      logType: row.logType as VaultMaintenanceLogType,
+      loggedDate: row.loggedDate,
+      nextDueDate: row.nextDueDate ?? undefined,
+      roundCountAtLog: row.roundCountAtLog,
+      notes: row.notes ?? undefined,
+      createdAt: row.createdAt.toISOString(),
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('permission')) {
+      throw error;
+    }
+    console.error('Failed to upsert maintenance log:', error);
+    throw new Error('Failed to save maintenance record.', { cause: error });
+  }
+}
+
+export async function deleteUserVaultMaintenance(
+  userId: number,
+  logId: string
+): Promise<boolean> {
+  try {
+    const deleted = await db
+      .delete(vaultMaintenanceLogs)
+      .where(and(eq(vaultMaintenanceLogs.id, logId), eq(vaultMaintenanceLogs.userId, userId)))
+      .returning({ id: vaultMaintenanceLogs.id });
+    return deleted.length > 0;
+  } catch (error) {
+    console.error('Failed to delete maintenance log:', error);
+    throw new Error('Failed to delete maintenance record.', { cause: error });
   }
 }

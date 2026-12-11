@@ -12,6 +12,11 @@ import { useViewportStore } from '../../stores/viewport-store';
 import { SLOT_LABELS, type SlotCategory } from '../../types/component';
 import { CAMERA_PRESETS, SmoothCameraRig } from './camera-controller';
 import { loadNormalizedSlotModel } from './custom-model-loader';
+import {
+  buildReconstructed3DModel,
+  exportGroupToGlbBlob,
+  type BuiltReconstructedModel,
+} from './image-to-3d-builder';
 import { StudioMaterialPool } from './material-pool';
 import {
   buildPlatformModel,
@@ -19,7 +24,7 @@ import {
   type BuiltPlatformModel,
 } from './model-factory';
 import { setupStudioEnvironment, type StudioRig } from './studio-environment';
-import { registerViewportCapture } from './viewport-capture';
+import { registerTurntableRecorder, registerViewportCapture } from './viewport-capture';
 import {
   detectSoftwareWebGL,
   disposeObject3D,
@@ -94,6 +99,11 @@ export const SceneCanvas: React.FC = () => {
   const equipped = useCustomizationStore((s) => s.equipped);
   const globalFinish = useCustomizationStore((s) => s.globalFinish);
   const slotFinishes = useCustomizationStore((s) => s.slotFinishes);
+  const cerakotePattern = useCustomizationStore((s) => s.cerakotePattern);
+  const cerakoteSecondaryHex = useCustomizationStore((s) => s.cerakoteSecondaryHex);
+  const cerakoteSlots = useCustomizationStore((s) => s.cerakoteSlots);
+  const slideEngravingText = useCustomizationStore((s) => s.slideEngravingText);
+  const slideEngravingFont = useCustomizationStore((s) => s.slideEngravingFont);
   const previewComponentId = useCustomizationStore((s) => s.previewComponentId);
   const equipComponent = useCustomizationStore((s) => s.equipComponent);
   const customComponents = useCatalogStore((s) => s.customComponents);
@@ -106,8 +116,21 @@ export const SceneCanvas: React.FC = () => {
   const selectedSlot = useViewportStore((s) => s.selectedSlot);
   const hoveredSlot = useViewportStore((s) => s.hoveredSlot);
   const showCadCallouts = useViewportStore((s) => s.showCadCallouts);
+  const slideLocked = useViewportStore((s) => s.slideLocked);
+  const slideLockActionNonce = useViewportStore((s) => s.slideLockActionNonce);
+  const magDropped = useViewportStore((s) => s.magDropped);
+  const magDropActionNonce = useViewportStore((s) => s.magDropActionNonce);
+  const lightingMode = useViewportStore((s) => s.lightingMode);
+  const weaponLightOn = useViewportStore((s) => s.weaponLightOn);
+  const isRecordingTurntable = useViewportStore((s) => s.isRecordingTurntable);
+  const setIsRecordingTurntable = useViewportStore((s) => s.setIsRecordingTurntable);
+  const reconstructedModel = useViewportStore((s) => s.reconstructedModel);
   const selectSlot = useViewportStore((s) => s.selectSlot);
   const setHoveredSlot = useViewportStore((s) => s.setHoveredSlot);
+  const toggleSlideLock = useViewportStore((s) => s.toggleSlideLock);
+  const toggleMagDrop = useViewportStore((s) => s.toggleMagDrop);
+  const clearReconstructedModel = useViewportStore((s) => s.clearReconstructedModel);
+  const [exportingReconstructedGlb, setExportingReconstructedGlb] = useState(false);
 
   const renderQuality = usePreferencesStore((s) => s.renderQuality);
   const showGroundGrid = usePreferencesStore((s) => s.showGroundGrid);
@@ -135,12 +158,25 @@ export const SceneCanvas: React.FC = () => {
     cameraRig: SmoothCameraRig;
     modelHolder: THREE.Group;
     currentModel: BuiltPlatformModel | null;
+    reconstructedBuilt: BuiltReconstructedModel | null;
     cadGroup: THREE.Group | null;
     cadLengthAnchor: THREE.Vector3;
     cadHeightAnchor: THREE.Vector3;
     showCadCallouts: boolean;
     explodedFactor: number;
     targetExploded: number;
+    slideLockPos: number;
+    slideLockVel: number;
+    slideLockTarget: number;
+    slideLockPhase: 'idle' | 'pulling-back' | 'seating-lock' | 'releasing';
+    slideLockPhaseTimer: number;
+    magDropPos: number;
+    magDropTarget: number;
+    magDropVel: number;
+    recordingSpinActive: boolean;
+    savedCameraPos: THREE.Vector3 | null;
+    savedCameraTarget: THREE.Vector3 | null;
+    userOrbitedWhileLocked: boolean;
     isSoftwareGl: boolean;
     smoothCamera: boolean;
     autoRotate: boolean;
@@ -148,8 +184,8 @@ export const SceneCanvas: React.FC = () => {
   } | null>(null);
 
   // Keep latest callbacks in ref
-  const callbacksRef = useRef({ selectSlot, setHoveredSlot });
-  callbacksRef.current = { selectSlot, setHoveredSlot };
+  const callbacksRef = useRef({ selectSlot, setHoveredSlot, toggleSlideLock, toggleMagDrop });
+  callbacksRef.current = { selectSlot, setHoveredSlot, toggleSlideLock, toggleMagDrop };
 
   // 1. Initialize WebGL engine once
   useEffect(() => {
@@ -231,6 +267,9 @@ export const SceneCanvas: React.FC = () => {
     const cameraRig = new SmoothCameraRig();
     controls.addEventListener('start', () => {
       cameraRig.cancel();
+      if (engineRef.current) {
+        engineRef.current.userOrbitedWhileLocked = true;
+      }
     });
 
     // Render-on-demand scheduler with software-WebGL fenceSync pacing
@@ -301,23 +340,160 @@ export const SceneCanvas: React.FC = () => {
             eng.explodedFactor = eng.targetExploded;
           }
 
-          // Apply exploded offsets to each slot group
-          if (eng.currentModel) {
-            for (const group of Object.values(eng.currentModel.slotGroups)) {
-              if (!group) continue;
-              const base: THREE.Vector3 = group.userData.basePosition;
-              const offset: THREE.Vector3 = group.userData.explodedOffset;
-              if (base && offset) {
-                _targetPos.copy(base).addScaledVector(offset, eng.explodedFactor);
-                group.position.copy(_targetPos);
-                const mirror = group.userData.edgeMirror as THREE.Group | undefined;
-                if (mirror) mirror.position.copy(_targetPos);
+          // 3. Smooth multi-stage mechanical spring slide-lock chamber check kinematics
+          if (eng.slideLockPhase !== 'idle') {
+            eng.slideLockPhaseTimer += delta;
+            const dt = Math.min(delta, 0.032);
+
+            if (eng.slideLockPhase === 'pulling-back') {
+              const stiffness = 150;
+              const damping = 19.5;
+              const accel =
+                -stiffness * (eng.slideLockPos - eng.slideLockTarget) - damping * eng.slideLockVel;
+              eng.slideLockVel += accel * dt;
+              eng.slideLockPos += eng.slideLockVel * dt;
+
+              // Once slide reaches slight rearward overtravel past lock notch, seat forward onto slide-stop
+              if (eng.slideLockPos >= 1.035 || eng.slideLockPhaseTimer >= 0.255) {
+                eng.slideLockPhase = 'seating-lock';
+                eng.slideLockTarget = 1.0;
+              }
+              needsAnotherFrame = true;
+            } else if (eng.slideLockPhase === 'seating-lock') {
+              const stiffness = 230;
+              const damping = 26;
+              const accel =
+                -stiffness * (eng.slideLockPos - eng.slideLockTarget) - damping * eng.slideLockVel;
+              eng.slideLockVel += accel * dt;
+              eng.slideLockPos += eng.slideLockVel * dt;
+
+              if (
+                Math.abs(eng.slideLockPos - eng.slideLockTarget) < 0.0012 &&
+                Math.abs(eng.slideLockVel) < 0.006
+              ) {
+                eng.slideLockPos = 1.0;
+                eng.slideLockVel = 0;
+                eng.slideLockPhase = 'idle';
+              } else {
+                needsAnotherFrame = true;
+              }
+            } else if (eng.slideLockPhase === 'releasing') {
+              const stiffness = 385;
+              const damping = 30.5;
+              const accel =
+                -stiffness * (eng.slideLockPos - eng.slideLockTarget) - damping * eng.slideLockVel;
+              eng.slideLockVel += accel * dt;
+              eng.slideLockPos += eng.slideLockVel * dt;
+
+              // Firm mechanical forward battery stop cushion
+              if (eng.slideLockPos < -0.014) {
+                eng.slideLockPos = -0.014;
+                eng.slideLockVel = Math.max(0, -eng.slideLockVel * 0.22);
+              }
+
+              if (
+                Math.abs(eng.slideLockPos) < 0.0012 &&
+                Math.abs(eng.slideLockVel) < 0.008
+              ) {
+                eng.slideLockPos = 0;
+                eng.slideLockVel = 0;
+                eng.slideLockPhase = 'idle';
+              } else {
+                needsAnotherFrame = true;
               }
             }
           }
 
-          // Auto-rotate turntable
-          if (!isSoftwareGl && eng.autoRotate) {
+          // 3b. Smooth spring-damped magazine drop & reload kinematics
+          if (
+            Math.abs(eng.magDropPos - eng.magDropTarget) > 0.001 ||
+            Math.abs(eng.magDropVel) > 0.005
+          ) {
+            const dt = Math.min(delta, 0.032);
+            const stiffness = eng.magDropTarget > 0.5 ? 135 : 220;
+            const damping = eng.magDropTarget > 0.5 ? 16.5 : 23;
+            const accel =
+              -stiffness * (eng.magDropPos - eng.magDropTarget) - damping * eng.magDropVel;
+            eng.magDropVel += accel * dt;
+            eng.magDropPos = THREE.MathUtils.clamp(eng.magDropPos + eng.magDropVel * dt, 0, 1.08);
+            needsAnotherFrame = true;
+          } else if (eng.magDropPos !== eng.magDropTarget) {
+            eng.magDropPos = eng.magDropTarget;
+            eng.magDropVel = 0;
+          }
+
+          // Apply exploded offsets + slide-lock + mag-drop kinematics to every slot group
+          if (eng.currentModel) {
+            const mech = eng.currentModel.mechanics;
+            const lock = Math.max(0, eng.slideLockPos);
+            const slideTravelX = -lock * mech.slideLockTravel;
+
+            // Browning tilting-barrel unlock geometry (for non-tubular semi-auto platforms)
+            const unlockT = mech.isTubularReceiver
+              ? 0
+              : THREE.MathUtils.smoothstep(lock, 0.02, 0.34);
+            const barrelTiltZ = unlockT * 0.068;
+            const barrelShiftX = -unlockT * 0.065;
+            const barrelShiftY = -unlockT * 0.022;
+            const cosTilt = Math.cos(barrelTiltZ);
+            const sinTilt = Math.sin(barrelTiltZ);
+            const px = mech.barrelPivotX;
+            const py = mech.barrelPivotY;
+            const pivotOffX = px - (px * cosTilt - py * sinTilt);
+            const pivotOffY = py - (px * sinTilt + py * cosTilt);
+
+            for (const [slotKey, group] of Object.entries(eng.currentModel.slotGroups)) {
+              if (!group) continue;
+              const base: THREE.Vector3 = group.userData.basePosition;
+              const offset: THREE.Vector3 = group.userData.explodedOffset;
+              if (!base || !offset) continue;
+
+              _targetPos.copy(base).addScaledVector(offset, eng.explodedFactor);
+              let rotZ = 0;
+
+              if (!mech.isTubularReceiver) {
+                if (slotKey === 'SLIDE' || slotKey === 'OPTIC') {
+                  _targetPos.x += slideTravelX;
+                } else if (slotKey === 'BARREL' || slotKey === 'MUZZLE') {
+                  _targetPos.x += barrelShiftX + pivotOffX;
+                  _targetPos.y += barrelShiftY + pivotOffY;
+                  rotZ = barrelTiltZ;
+                }
+              }
+
+              if (slotKey === 'MAG' && eng.magDropPos > 0.0005) {
+                _targetPos.addScaledVector(
+                  mech.magDropVector,
+                  eng.magDropPos * mech.magDropTravel
+                );
+              }
+
+              group.position.copy(_targetPos);
+              group.rotation.z = rotZ;
+
+              const mirror = group.userData.edgeMirror as THREE.Group | undefined;
+              if (mirror) {
+                mirror.position.copy(_targetPos);
+                mirror.rotation.z = rotZ;
+              }
+            }
+
+            // Articulated left-side slide-stop lever lifts into notch as slide reaches lock-back
+            if (mech.slideStopPivot) {
+              const leverT = THREE.MathUtils.smoothstep(lock, 0.72, 0.98);
+              mech.slideStopPivot.rotation.z = leverT * 0.24;
+            }
+
+            // Rimfire tubular platform: retract inner bolt assembly while keeping receiver tube fixed
+            if (mech.isTubularReceiver && mech.boltSubgroup) {
+              mech.boltSubgroup.position.x = slideTravelX;
+            }
+          }
+
+          // Auto-rotate turntable or active video recording spin
+          if (eng.recordingSpinActive) {
+            needsAnotherFrame = true;
+          } else if (!isSoftwareGl && eng.autoRotate) {
             needsAnotherFrame = true;
           }
         }
@@ -330,7 +506,7 @@ export const SceneCanvas: React.FC = () => {
         renderer.render(scene, camera);
 
         // Update screen-projected CAD callout labels directly via DOM transforms (zero React re-renders)
-        if (eng?.showCadCallouts && eng.currentModel && cadLayerRef.current) {
+        if (eng?.showCadCallouts && (eng.currentModel || eng.reconstructedBuilt) && cadLayerRef.current) {
           const w = canvas.clientWidth;
           const h = canvas.clientHeight;
           const placeEl = (el: HTMLElement | null, worldPos: THREE.Vector3) => {
@@ -357,7 +533,7 @@ export const SceneCanvas: React.FC = () => {
 
           for (const slot of CAD_SLOTS) {
             const el = cadLayerRef.current.querySelector<HTMLElement>(`[data-cad-slot="${slot}"]`);
-            const grp = eng.currentModel.slotGroups[slot];
+            const grp = !eng.reconstructedBuilt ? eng.currentModel?.slotGroups[slot] : undefined;
             if (!el || !grp) {
               if (el) el.style.opacity = '0';
               continue;
@@ -397,7 +573,7 @@ export const SceneCanvas: React.FC = () => {
 
     const getSlotUnderPointer = (e: PointerEvent): SlotCategory | null => {
       const eng = engineRef.current;
-      if (!eng || !eng.currentModel) return null;
+      if (!eng || !eng.currentModel || eng.reconstructedBuilt) return null;
       const rect = canvas.getBoundingClientRect();
       _rayMouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       _rayMouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -419,6 +595,11 @@ export const SceneCanvas: React.FC = () => {
       const slot = getSlotUnderPointer(e);
       if (slot) {
         callbacksRef.current.selectSlot(slot, null);
+        if (slot === 'SLIDE') {
+          callbacksRef.current.toggleSlideLock();
+        } else if (slot === 'MAG') {
+          callbacksRef.current.toggleMagDrop();
+        }
       }
     };
 
@@ -478,12 +659,25 @@ export const SceneCanvas: React.FC = () => {
       cameraRig,
       modelHolder,
       currentModel: null,
+      reconstructedBuilt: null,
       cadGroup: null,
       cadLengthAnchor: new THREE.Vector3(),
       cadHeightAnchor: new THREE.Vector3(),
       showCadCallouts: useViewportStore.getState().showCadCallouts,
       explodedFactor: 0,
       targetExploded: useViewportStore.getState().visualMode === 'exploded' ? 1 : 0,
+      slideLockPos: useViewportStore.getState().slideLocked ? 1 : 0,
+      slideLockVel: 0,
+      slideLockTarget: useViewportStore.getState().slideLocked ? 1 : 0,
+      slideLockPhase: 'idle',
+      slideLockPhaseTimer: 0,
+      magDropPos: useViewportStore.getState().magDropped ? 1 : 0,
+      magDropTarget: useViewportStore.getState().magDropped ? 1 : 0,
+      magDropVel: 0,
+      recordingSpinActive: false,
+      savedCameraPos: null,
+      savedCameraTarget: null,
+      userOrbitedWhileLocked: false,
       isSoftwareGl,
       smoothCamera: usePreferencesStore.getState().smoothCamera,
       autoRotate: usePreferencesStore.getState().autoRotate,
@@ -498,6 +692,74 @@ export const SceneCanvas: React.FC = () => {
       return eng.renderer.domElement.toDataURL('image/png');
     });
 
+    registerTurntableRecorder(async (mode) => {
+      const eng = engineRef.current;
+      if (!eng || eng.recordingSpinActive) return false;
+      const canvasEl = eng.renderer.domElement;
+      if (typeof canvasEl.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+        return false;
+      }
+
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : MediaRecorder.isTypeSupported('video/webm')
+          ? 'video/webm'
+          : '';
+      if (!mimeType) return false;
+
+      const stream = canvasEl.captureStream(30);
+      const chunks: Blob[] = [];
+      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 3_500_000 });
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const prevAutoRotate = eng.controls.autoRotate;
+      const prevAutoSpeed = eng.controls.autoRotateSpeed;
+      const prevExploded = eng.targetExploded;
+
+      eng.recordingSpinActive = true;
+      useViewportStore.getState().setIsRecordingTurntable(true);
+      eng.controls.autoRotate = true;
+      eng.controls.autoRotateSpeed = 7.6; // ~1 full smooth 360° orbit over 4.2s
+      if (mode === 'exploded') {
+        eng.targetExploded = 1;
+      }
+      eng.requestRender();
+
+      return await new Promise<boolean>((resolve) => {
+        recorder.onstop = () => {
+          eng.recordingSpinActive = false;
+          eng.controls.autoRotate = prevAutoRotate;
+          eng.controls.autoRotateSpeed = prevAutoSpeed;
+          if (mode === 'exploded') {
+            eng.targetExploded = prevExploded;
+          }
+          useViewportStore.getState().setIsRecordingTurntable(false);
+          eng.requestRender();
+
+          stream.getTracks().forEach((t) => t.stop());
+          const blob = new Blob(chunks, { type: mimeType });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `true-precision-360-${mode}-${Date.now()}.webm`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          resolve(true);
+        };
+
+        recorder.start(100);
+        window.setTimeout(() => {
+          if (recorder.state !== 'inactive') {
+            recorder.stop();
+          }
+        }, 4200);
+      });
+    });
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -507,6 +769,7 @@ export const SceneCanvas: React.FC = () => {
     return () => {
       disposed = true;
       registerViewportCapture(null);
+      registerTurntableRecorder(null);
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       resizeObserver.disconnect();
@@ -519,6 +782,10 @@ export const SceneCanvas: React.FC = () => {
       controls.dispose();
       if (engineRef.current?.cadGroup) {
         disposeObject3D(engineRef.current.cadGroup);
+      }
+      if (engineRef.current?.reconstructedBuilt) {
+        engineRef.current.reconstructedBuilt.dispose();
+        engineRef.current.reconstructedBuilt = null;
       }
       if (engineRef.current?.currentModel) {
         disposeObject3D(
@@ -555,13 +822,23 @@ export const SceneCanvas: React.FC = () => {
       equipped,
       previewComponentId,
       materialPool: eng.materialPool,
+      slideEngravingText,
+      slideEngravingFont,
     });
     built.xrayEdgesGroup.visible = visualMode === 'xray';
+    built.root.visible = !eng.reconstructedBuilt;
+    if (built.mechanics.weaponLightBeam) {
+      built.mechanics.weaponLightBeam.visible = weaponLightOn && visualMode !== 'xray';
+    }
+    if (built.mechanics.suppressorBafflesGroup) {
+      built.mechanics.suppressorBafflesGroup.visible = visualMode === 'xray';
+    }
 
     eng.modelHolder.add(built.root);
     eng.currentModel = built;
 
-    const cad = buildCadDimensionGroup(built.root);
+    const cadTarget = eng.reconstructedBuilt ? eng.reconstructedBuilt.root : built.root;
+    const cad = buildCadDimensionGroup(cadTarget);
     cad.group.visible = eng.showCadCallouts;
     eng.scene.add(cad.group);
     eng.cadGroup = cad.group;
@@ -580,6 +857,9 @@ export const SceneCanvas: React.FC = () => {
       selectedSlot,
       hoveredSlot,
       previewSlot,
+      cerakotePattern,
+      cerakoteSecondaryHex,
+      cerakoteSlots,
     });
 
     eng.requestRender();
@@ -632,9 +912,9 @@ export const SceneCanvas: React.FC = () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [platformId, equipped, previewComponentId, customComponents]);
+  }, [platformId, equipped, previewComponentId, customComponents, slideEngravingText, slideEngravingFont]);
 
-  // 3. Instant material & visual mode updates without recreating scene or geometry
+  // 3. Instant material, Cerakote pattern, lighting mode, weapon light & X-Ray baffle updates
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -650,10 +930,25 @@ export const SceneCanvas: React.FC = () => {
       selectedSlot,
       hoveredSlot,
       previewSlot,
+      cerakotePattern,
+      cerakoteSecondaryHex,
+      cerakoteSlots,
     });
+
+    eng.studioRig.setLightingMode(lightingMode);
 
     if (eng.currentModel) {
       eng.currentModel.xrayEdgesGroup.visible = visualMode === 'xray';
+      if (eng.currentModel.mechanics.weaponLightBeam) {
+        eng.currentModel.mechanics.weaponLightBeam.visible =
+          weaponLightOn && visualMode !== 'xray';
+      }
+      if (eng.currentModel.mechanics.suppressorBafflesGroup) {
+        eng.currentModel.mechanics.suppressorBafflesGroup.visible = visualMode === 'xray';
+      }
+    }
+    if (eng.reconstructedBuilt) {
+      eng.reconstructedBuilt.xrayEdgesGroup.visible = visualMode === 'xray';
     }
     if (eng.cadGroup) {
       eng.cadGroup.visible = showCadCallouts;
@@ -665,7 +960,12 @@ export const SceneCanvas: React.FC = () => {
   }, [
     globalFinish,
     slotFinishes,
+    cerakotePattern,
+    cerakoteSecondaryHex,
+    cerakoteSlots,
     visualMode,
+    lightingMode,
+    weaponLightOn,
     selectedSlot,
     hoveredSlot,
     previewComponentId,
@@ -673,10 +973,89 @@ export const SceneCanvas: React.FC = () => {
     showCadCallouts,
   ]);
 
+  // 3b. Mount / unmount photorealistic Image-to-3D reconstructed model in the Studio viewport
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+
+    let cancelled = false;
+
+    const clearCurrentReconstructed = () => {
+      if (eng.reconstructedBuilt) {
+        eng.modelHolder.remove(eng.reconstructedBuilt.root);
+        eng.reconstructedBuilt.dispose();
+        eng.reconstructedBuilt = null;
+      }
+    };
+
+    const rebuildCadFor = (target: THREE.Object3D) => {
+      if (eng.cadGroup) {
+        eng.scene.remove(eng.cadGroup);
+        disposeObject3D(eng.cadGroup);
+        eng.cadGroup = null;
+      }
+      const cad = buildCadDimensionGroup(target);
+      cad.group.visible = eng.showCadCallouts;
+      eng.scene.add(cad.group);
+      eng.cadGroup = cad.group;
+      eng.cadLengthAnchor.copy(cad.lengthAnchor);
+      eng.cadHeightAnchor.copy(cad.heightAnchor);
+      setCadDimensions({ lengthIn: cad.lengthInches, heightIn: cad.heightInches });
+    };
+
+    if (!reconstructedModel) {
+      clearCurrentReconstructed();
+      if (eng.currentModel) {
+        eng.currentModel.root.visible = true;
+        rebuildCadFor(eng.currentModel.root);
+      }
+      eng.requestRender();
+      return;
+    }
+
+    const maxAniso = eng.renderer.capabilities.getMaxAnisotropy();
+    void buildReconstructed3DModel({
+      imageDataUrl: reconstructedModel.imageDataUrl,
+      blueprint: reconstructedModel.blueprint,
+      detailPreset: reconstructedModel.detailPreset,
+      maxAnisotropy: Math.min(maxAniso, 8),
+    })
+      .then((built) => {
+        if (cancelled) {
+          built.dispose();
+          return;
+        }
+        clearCurrentReconstructed();
+        built.xrayEdgesGroup.visible = useViewportStore.getState().visualMode === 'xray';
+        eng.reconstructedBuilt = built;
+        eng.modelHolder.add(built.root);
+        if (eng.currentModel) {
+          eng.currentModel.root.visible = false;
+        }
+        rebuildCadFor(built.root);
+        eng.requestRender();
+      })
+      .catch(() => {
+        if (!cancelled) {
+          pushToast({
+            title: '3D Model Load Failed',
+            description: 'Could not mount the reconstructed 3D mesh in the Studio viewport.',
+            tone: 'error',
+          });
+          clearReconstructedModel();
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reconstructedModel, clearReconstructedModel, pushToast]);
+
   // 4. Camera presets
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
+    eng.userOrbitedWhileLocked = true;
     const pose = CAMERA_PRESETS[cameraPreset];
     eng.cameraRig.setTarget(pose.position, pose.target);
     eng.requestRender();
@@ -686,10 +1065,78 @@ export const SceneCanvas: React.FC = () => {
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng || !selectedSlot || focusSlotNonce === 0) return;
+    eng.userOrbitedWhileLocked = true;
     const focus = getSlotFocusOffset(selectedSlot);
     eng.cameraRig.setTarget(focus.offset, focus.target);
     eng.requestRender();
   }, [focusSlotNonce, selectedSlot]);
+
+  // 5b. Slide-lock chamber check inspection animation, mechanical audio & inspection camera glide
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng || slideLockActionNonce === 0) return;
+
+    const { audioEnabled: isAudioOn, audioVolume: vol } = usePreferencesStore.getState();
+    studioAudio.playSlideLockCheck(isAudioOn, vol, slideLocked);
+
+    if (slideLocked) {
+      eng.slideLockPhase = 'pulling-back';
+      eng.slideLockPhaseTimer = 0;
+      eng.slideLockTarget = 1.07;
+
+      // Remember current camera framing and glide smoothly to elevated chamber inspection angle
+      if (!eng.savedCameraPos) {
+        eng.savedCameraPos = eng.camera.position.clone();
+        eng.savedCameraTarget = eng.controls.target.clone();
+      }
+      eng.userOrbitedWhileLocked = false;
+      eng.cameraRig.setTarget([1.36, 2.02, 2.18], [-0.04, 1.24, 0]);
+    } else {
+      eng.slideLockPhase = 'releasing';
+      eng.slideLockPhaseTimer = 0;
+      eng.slideLockTarget = 0.0;
+
+      // Smoothly return camera if user did not manually orbit during chamber inspection
+      if (!eng.userOrbitedWhileLocked && eng.savedCameraPos && eng.savedCameraTarget) {
+        eng.cameraRig.setTarget(
+          [eng.savedCameraPos.x, eng.savedCameraPos.y, eng.savedCameraPos.z],
+          [eng.savedCameraTarget.x, eng.savedCameraTarget.y, eng.savedCameraTarget.z]
+        );
+      }
+      eng.savedCameraPos = null;
+      eng.savedCameraTarget = null;
+      eng.userOrbitedWhileLocked = false;
+    }
+
+    eng.requestRender();
+  }, [slideLocked, slideLockActionNonce]);
+
+  // 5c. Magazine drop & reload inspection animation + audio + R keyboard shortcut
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng || magDropActionNonce === 0) return;
+
+    const { audioEnabled: isAudioOn, audioVolume: vol } = usePreferencesStore.getState();
+    studioAudio.playMagDropCheck(isAudioOn, vol, magDropped);
+    eng.magDropTarget = magDropped ? 1 : 0;
+    eng.magDropVel = magDropped ? 2.4 : -2.6;
+    eng.requestRender();
+  }, [magDropped, magDropActionNonce]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'r' || e.key === 'R') {
+        if (!useViewportStore.getState().reconstructedModel) {
+          useViewportStore.getState().toggleMagDrop();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // 6. Sync preferences (grid, autoRotate, smoothCamera, quality)
   useEffect(() => {
@@ -743,6 +1190,42 @@ export const SceneCanvas: React.FC = () => {
       description: `Applied to ${comp.category} slot.`,
       tone: 'success',
     });
+  };
+
+  const handleExportActiveReconstructedGlb = async () => {
+    const eng = engineRef.current;
+    if (!eng?.reconstructedBuilt || !reconstructedModel) return;
+    setExportingReconstructedGlb(true);
+    try {
+      const blob = await exportGroupToGlbBlob(eng.reconstructedBuilt.root);
+      const slug =
+        reconstructedModel.title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48) || 'reconstructed-3d-model';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slug}.glb`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      pushToast({
+        title: 'Exported .GLB 3D model',
+        description: `Saved ${slug}.glb from the active 3D Studio viewport.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Export failed',
+        description: err instanceof Error ? err.message : 'Could not export .GLB file.',
+        tone: 'error',
+      });
+    } finally {
+      setExportingReconstructedGlb(false);
+    }
   };
 
   if (webglError) {
@@ -826,8 +1309,104 @@ export const SceneCanvas: React.FC = () => {
           })}
 
           <div className="absolute right-3 bottom-16 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 font-mono text-[10px] text-[#64748B] shadow-xs">
-            {PLATFORMS[platformId].code} · CAD Callout Mode
+            {reconstructedModel
+              ? `${reconstructedModel.title} · AI 3D CAD Mode`
+              : `${PLATFORMS[platformId].code} · CAD Callout Mode`}
           </div>
+        </div>
+      )}
+
+      {/* Active AI Image-to-3D Reconstructed Model Banner (solid surface, zero backdrop-filter) */}
+      {reconstructedModel && (
+        <div className="pointer-events-auto absolute top-14 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#C7D2FE] bg-white px-3 py-1.5 shadow-sm">
+          <span className="h-2 w-2 rounded-full bg-[#4F46E5]" aria-hidden="true" />
+          <span className="max-w-[180px] truncate text-[11px] font-semibold text-[#111827] sm:max-w-[260px]">
+            AI 3D Model · {reconstructedModel.title}
+          </span>
+          <button
+            type="button"
+            disabled={exportingReconstructedGlb}
+            onClick={handleExportActiveReconstructedGlb}
+            className="rounded-md border border-[#E5E7EB] bg-[#F8FAFC] px-2 py-0.5 text-[10px] font-medium text-[#111827] whitespace-nowrap transition-colors hover:bg-[#F1F5F9] disabled:opacity-50"
+          >
+            {exportingReconstructedGlb ? 'Exporting...' : 'Export .GLB'}
+          </button>
+          <button
+            type="button"
+            onClick={() => clearReconstructedModel()}
+            className="rounded-md bg-[#111827] px-2 py-0.5 text-[10px] font-medium text-white whitespace-nowrap transition-colors hover:bg-[#334155]"
+          >
+            Return to Modular Build
+          </button>
+        </div>
+      )}
+
+      {/* Active Slide-Lock Chamber Check Inspection Status Chip (solid surface, non-occluding) */}
+      {slideLocked && !reconstructedModel && (
+        <div className="pointer-events-auto absolute top-14 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2.5 rounded-lg border border-[#6366F1]/40 bg-white px-3 py-1.5 shadow-sm">
+          <span className="h-2 w-2 rounded-full bg-[#10B981]" aria-hidden="true" />
+          <span className="text-[11px] font-semibold text-[#111827]">
+            Chamber Check · Clear
+          </span>
+          <span className="hidden text-[11px] text-[#64748B] sm:inline">
+            {PLATFORMS[platformId].dimensions.isTubularReceiver
+              ? 'Bolt locked open'
+              : 'Slide locked open'}
+          </span>
+          <button
+            type="button"
+            onClick={toggleSlideLock}
+            className="ml-1 rounded-md bg-[#111827] px-2 py-0.5 text-[10px] font-medium text-white transition-colors hover:bg-[#334155]"
+          >
+            Release Slide
+          </button>
+        </div>
+      )}
+
+      {/* Active Magazine Drop Inspection Chip */}
+      {magDropped && !reconstructedModel && (
+        <div
+          className={`pointer-events-auto absolute ${
+            slideLocked ? 'top-24' : 'top-14'
+          } left-1/2 z-10 flex -translate-x-1/2 items-center gap-2.5 rounded-lg border border-[#F59E0B]/40 bg-white px-3 py-1.5 shadow-sm`}
+        >
+          <span className="h-2 w-2 rounded-full bg-[#D97706]" aria-hidden="true" />
+          <span className="text-[11px] font-semibold text-[#111827]">
+            Magazine Dropped
+          </span>
+          <span className="hidden text-[11px] text-[#64748B] sm:inline">
+            Brass dummy round &amp; feed lips exposed
+          </span>
+          <button
+            type="button"
+            onClick={toggleMagDrop}
+            className="ml-1 rounded-md bg-[#111827] px-2 py-0.5 text-[10px] font-medium text-white transition-colors hover:bg-[#334155]"
+          >
+            Seat Mag (R)
+          </button>
+        </div>
+      )}
+
+      {/* Active 360 Turntable Recording Banner */}
+      {isRecordingTurntable && (
+        <div className="pointer-events-none absolute bottom-16 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[#DC2626]/30 bg-white px-3.5 py-1.5 shadow-sm">
+          <span className="h-2 w-2 rounded-full bg-[#DC2626]" aria-hidden="true" />
+          <span className="text-[11px] font-semibold text-[#111827]">
+            Recording 360° Studio Turntable (.webm)...
+          </span>
+        </div>
+      )}
+
+      {/* Contextual hover hint when pointing at the 3D Slide or Magazine */}
+      {(hoveredSlot === 'SLIDE' || hoveredSlot === 'MAG') && !isDraggingOver && !reconstructedModel && (
+        <div className="pointer-events-none absolute bottom-16 left-1/2 z-10 -translate-x-1/2 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] font-medium text-[#334155] shadow-xs">
+          {hoveredSlot === 'SLIDE'
+            ? slideLocked
+              ? 'Click slide to release back into battery'
+              : 'Click slide for slide-lock chamber check'
+            : magDropped
+              ? 'Click magazine (or press R) to seat into magwell'
+              : 'Click magazine (or press R) to drop & inspect dummy round'}
         </div>
       )}
 

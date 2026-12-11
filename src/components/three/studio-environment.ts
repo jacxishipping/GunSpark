@@ -8,6 +8,7 @@ export interface StudioRig {
   keyLight: THREE.DirectionalLight;
   gridHelper: THREE.GridHelper;
   contactShadowMesh: THREE.Mesh;
+  setLightingMode: (mode: 'studio' | 'low-light') => void;
   dispose: () => void;
 }
 
@@ -68,7 +69,7 @@ export function setupStudioEnvironment(
     scene.add(rectLight);
   }
 
-  // Ground studio floor plane receiving soft shadows
+  // Ground studio floor plane receiving soft shadows (plus dark-room reflective mat)
   const floorGeo = new THREE.PlaneGeometry(36, 36);
   const floorMat = new THREE.ShadowMaterial({ opacity: 0.14 });
   const floor = new THREE.Mesh(floorGeo, floorMat);
@@ -76,6 +77,19 @@ export function setupStudioEnvironment(
   floor.position.y = 0;
   floor.receiveShadow = true;
   scene.add(floor);
+
+  const darkFloorGeo = new THREE.PlaneGeometry(36, 36);
+  const darkFloorMat = new THREE.MeshStandardMaterial({
+    color: '#0F172A',
+    roughness: 0.72,
+    metalness: 0.2,
+  });
+  const darkFloor = new THREE.Mesh(darkFloorGeo, darkFloorMat);
+  darkFloor.rotation.x = -Math.PI / 2;
+  darkFloor.position.y = -0.002;
+  darkFloor.receiveShadow = true;
+  darkFloor.visible = false;
+  scene.add(darkFloor);
 
   // Subtle radial contact shadow grounding the model
   const shadowTex = createContactShadowTexture();
@@ -113,15 +127,40 @@ export function setupStudioEnvironment(
   ring.position.y = 0.012;
   scene.add(ring);
 
+  const setLightingMode = (mode: 'studio' | 'low-light') => {
+    const isLowLight = mode === 'low-light';
+    scene.background = new THREE.Color(isLowLight ? '#0B1120' : '#F4F6FA');
+    scene.fog = new THREE.Fog(isLowLight ? '#0B1120' : '#F4F6FA', 11, 24);
+    scene.environmentIntensity = isLowLight ? 0.32 : 1.0;
+
+    hemi.intensity = isLowLight ? 0.24 : 0.95;
+    keyLight.intensity = isLowLight ? 0.34 : 1.55;
+    fillLight.intensity = isLowLight ? 0.18 : 0.72;
+    rimLight.intensity = isLowLight ? 0.62 : 0.85;
+    if (rectLight) {
+      rectLight.intensity = isLowLight ? 0.28 : 2.4;
+    }
+
+    darkFloor.visible = isLowLight;
+    floorMat.opacity = isLowLight ? 0.32 : 0.14;
+    contactMat.opacity = isLowLight ? 0.35 : 0.85;
+    ringMat.color.setHex(isLowLight ? 0x334155 : 0xcbd5e1);
+    ringMat.opacity = isLowLight ? 0.45 : 0.6;
+    gridMat.opacity = isLowLight ? 0.16 : 0.55;
+  };
+
   return {
     envTexture: envRT.texture,
     keyLight,
     gridHelper,
     contactShadowMesh,
+    setLightingMode,
     dispose: () => {
       envRT.dispose();
       floorGeo.dispose();
       floorMat.dispose();
+      darkFloorGeo.dispose();
+      darkFloorMat.dispose();
       shadowTex.dispose();
       contactGeo.dispose();
       contactMat.dispose();

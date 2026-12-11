@@ -6,6 +6,7 @@ import {
   type SlotCategory,
 } from '../../types/component';
 import type { FinishId, PlatformId } from '../../types/platform';
+import { isVisualObjectAnalysisPayload, parseVisualObjectAnalysis } from './visual-analysis';
 
 export const DEFAULT_VARIANT_BY_SLOT: Record<SlotCategory, GeometryVariant> = {
   MUZZLE: 'muzzle-dual-comp',
@@ -434,6 +435,21 @@ export function parseCatalogCsv(csvText: string): CatalogImportResult {
 export function parseCatalogJson(jsonText: string): CatalogImportResult {
   try {
     const parsed = JSON.parse(jsonText);
+
+    if (isVisualObjectAnalysisPayload(parsed)) {
+      const analysisRes = parseVisualObjectAnalysis(jsonText);
+      if (analysisRes.error || !analysisRes.plan) {
+        return {
+          items: [],
+          errors: [analysisRes.error || 'Could not extract components from visual analysis JSON.'],
+        };
+      }
+      return {
+        items: analysisRes.plan.catalogItems,
+        errors: [],
+      };
+    }
+
     const list: unknown[] = Array.isArray(parsed)
       ? parsed
       : parsed && typeof parsed === 'object' && Array.isArray((parsed as { components?: unknown[] }).components)
@@ -443,7 +459,9 @@ export function parseCatalogJson(jsonText: string): CatalogImportResult {
     if (list.length === 0) {
       return {
         items: [],
-        errors: ['JSON must be an array of products or an object with a "components" array.'],
+        errors: [
+          'JSON must be an array of products, an object with a "components" array, or a visual_object_analysis record.',
+        ],
       };
     }
 

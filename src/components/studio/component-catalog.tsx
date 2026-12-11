@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, GripVertical, Search, Sparkles, Upload, X } from 'lucide-react';
+import { Box, Check, FileJson2, GripVertical, Search, Sparkles, Upload, X } from 'lucide-react';
 import { CATALOG_COMPONENTS } from '../../lib/catalog/components';
 import { PLATFORM_LIST } from '../../lib/catalog/platforms';
 import { studioAudio } from '../../lib/simulation/audio';
@@ -13,6 +13,7 @@ import { ALL_SLOTS, SLOT_LABELS, type SlotCategory } from '../../types/component
 import type { PlatformId } from '../../types/platform';
 import { ComponentThumbnail } from './component-thumbnail';
 import { SmartSearchDialog } from './smart-search-dialog';
+import { VisualAnalysisDialog } from './visual-analysis-dialog';
 
 interface ComponentCatalogProps {
   onSelectDone?: () => void;
@@ -34,6 +35,7 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
   const setActiveCategoryFilter = useViewportStore((s) => s.setActiveCategoryFilter);
   const setSortBy = useViewportStore((s) => s.setSortBy);
   const selectSlot = useViewportStore((s) => s.selectSlot);
+  const setImageTo3DOpen = useViewportStore((s) => s.setImageTo3DOpen);
 
   const unitSystem = usePreferencesStore((s) => s.unitSystem);
   const audioEnabled = usePreferencesStore((s) => s.audioEnabled);
@@ -42,6 +44,7 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
 
   const customComponents = useCatalogStore((s) => s.customComponents);
   const [smartSearchOpen, setSmartSearchOpen] = useState(false);
+  const [analysisOpen, setAnalysisOpen] = useState(false);
 
   const filteredComponents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -96,15 +99,26 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
     <aside className="flex h-full w-full flex-col border-r border-[#E5E7EB] bg-white">
       {/* Platform Selector */}
       <div className="border-b border-[#E5E7EB] p-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-semibold text-[#111827]">Platform Family</h2>
-          <Link
-            to="/catalog"
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] transition-colors hover:text-[#4338CA]"
-          >
-            <Upload className="h-3 w-3" />
-            Upload Catalog
-          </Link>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold text-[#111827] whitespace-nowrap">Platform Family</h2>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setAnalysisOpen(true)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#64748B] whitespace-nowrap transition-colors hover:text-[#4F46E5]"
+              title="Import visual_object_analysis JSON into the 3D Studio"
+            >
+              <FileJson2 className="h-3 w-3" />
+              Analysis
+            </button>
+            <Link
+              to="/catalog"
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] whitespace-nowrap transition-colors hover:text-[#4338CA]"
+            >
+              <Upload className="h-3 w-3" />
+              Catalog
+            </Link>
+          </div>
         </div>
 
         <div className="mt-2.5 grid grid-cols-2 gap-1.5">
@@ -130,6 +144,18 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
             );
           })}
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setImageTo3DOpen(true);
+            onSelectDone?.();
+          }}
+          className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-3 py-2 text-xs font-semibold text-[#4338CA] transition-colors hover:bg-[#E0E7FF]"
+        >
+          <Box className="h-3.5 w-3.5" />
+          Image to Realistic 3D
+        </button>
       </div>
 
       {/* Search & Sort */}
@@ -333,6 +359,7 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
         )}
       </div>
       <SmartSearchDialog open={smartSearchOpen} onOpenChange={setSmartSearchOpen} />
+      <VisualAnalysisDialog open={analysisOpen} onOpenChange={setAnalysisOpen} />
     </aside>
   );
 };

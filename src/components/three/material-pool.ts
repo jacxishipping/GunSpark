@@ -11,15 +11,149 @@ export interface SlotMaterialSet {
   grip: THREE.MeshStandardMaterial;
 }
 
+export type CerakotePatternMode =
+  | 'none'
+  | 'multicam-slate'
+  | 'hex-tactical'
+  | 'battle-worn'
+  | 'carbon-weave';
+
+function createCerakotePatternTexture(
+  pattern: Exclude<CerakotePatternMode, 'none'>,
+  baseHex: string,
+  secondaryHex: string,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  const baseColor = new THREE.Color(baseHex);
+  const accentColor = new THREE.Color(secondaryHex);
+  const midColor = baseColor.clone().lerp(accentColor, 0.48);
+  const darkColor = baseColor.clone().multiplyScalar(0.65);
+
+  ctx.fillStyle = `#${baseColor.getHexString()}`;
+  ctx.fillRect(0, 0, size, size);
+
+  if (pattern === 'multicam-slate') {
+    // Organic layered tactical Cerakote splinter/camo patches
+    const blobs = [
+      { x: 35, y: 40, rx: 56, ry: 28, rot: 0.4, c: `#${accentColor.getHexString()}` },
+      { x: 180, y: 75, rx: 64, ry: 32, rot: -0.5, c: `#${midColor.getHexString()}` },
+      { x: 110, y: 165, rx: 58, ry: 30, rot: 0.25, c: `#${accentColor.getHexString()}` },
+      { x: 220, y: 210, rx: 52, ry: 26, rot: -0.35, c: `#${darkColor.getHexString()}` },
+      { x: 45, y: 220, rx: 46, ry: 22, rot: 0.7, c: `#${midColor.getHexString()}` },
+      { x: 145, y: 25, rx: 38, ry: 18, rot: -0.2, c: `#${darkColor.getHexString()}` },
+      { x: 80, y: 110, rx: 32, ry: 16, rot: 0.9, c: `#${darkColor.getHexString()}` },
+    ];
+    for (const b of blobs) {
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(b.rot);
+      ctx.fillStyle = b.c;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, b.rx, b.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  } else if (pattern === 'hex-tactical') {
+    // Precision CNC hexagonal honeycomb Cerakote mask
+    const r = 18;
+    const dx = r * 1.5;
+    const dy = r * Math.sqrt(3);
+    ctx.lineWidth = 2.2;
+    let idx = 0;
+    for (let row = -1; row < size / dy + 2; row++) {
+      for (let col = -1; col < size / dx + 2; col++) {
+        const cx = col * dx;
+        const cy = row * dy + (col % 2 === 0 ? 0 : dy / 2);
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const ang = (Math.PI / 3) * i;
+          const vx = cx + (r - 1.5) * Math.cos(ang);
+          const vy = cy + (r - 1.5) * Math.sin(ang);
+          if (i === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        idx++;
+        if (idx % 5 === 0) {
+          ctx.fillStyle = `#${accentColor.getHexString()}`;
+          ctx.fill();
+        } else if (idx % 3 === 0) {
+          ctx.fillStyle = `#${midColor.getHexString()}`;
+          ctx.fill();
+        }
+        ctx.strokeStyle = `#${darkColor.getHexString()}`;
+        ctx.stroke();
+      }
+    }
+  } else if (pattern === 'battle-worn') {
+    // Brushed metallic edge distressing and high-contrast wear streaks
+    ctx.fillStyle = `#${accentColor.getHexString()}`;
+    ctx.globalAlpha = 0.25;
+    ctx.fillRect(0, 0, size, size);
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < 240; i++) {
+      const y = (i * 37) % size;
+      const x = (i * 83) % size;
+      const len = 18 + (i % 54);
+      ctx.strokeStyle = i % 3 === 0 ? '#CBD5E1' : `#${darkColor.getHexString()}`;
+      ctx.globalAlpha = i % 3 === 0 ? 0.34 : 0.42;
+      ctx.lineWidth = i % 5 === 0 ? 2.4 : 1.1;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + len, y + ((i % 7) - 3) * 0.8);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  } else if (pattern === 'carbon-weave') {
+    // 2x2 twill carbon fiber micro-weave
+    const cell = 16;
+    for (let y = 0; y < size; y += cell) {
+      for (let x = 0; x < size; x += cell) {
+        const even = ((x / cell) + (y / cell)) % 2 === 0;
+        const grad = ctx.createLinearGradient(x, y, x + cell, y + cell);
+        if (even) {
+          grad.addColorStop(0, `#${darkColor.getHexString()}`);
+          grad.addColorStop(0.5, `#${accentColor.getHexString()}`);
+          grad.addColorStop(1, `#${darkColor.getHexString()}`);
+        } else {
+          grad.addColorStop(0, `#${baseColor.getHexString()}`);
+          grad.addColorStop(0.5, `#${midColor.getHexString()}`);
+          grad.addColorStop(1, `#${darkColor.getHexString()}`);
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y, cell - 1, cell - 1);
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2.4, 2.4);
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class StudioMaterialPool {
   private slotMaterials: Map<SlotCategory, SlotMaterialSet> = new Map();
   private lensMaterial: THREE.MeshPhysicalMaterial;
   private accentRedDotMaterial: THREE.MeshStandardMaterial;
   private brushedBump: THREE.CanvasTexture;
   private stippleBump: THREE.CanvasTexture;
+  private maxAnisotropy: number;
+  private patternTextureCache: Map<string, THREE.CanvasTexture> = new Map();
   private allPooledMaterials: Set<THREE.Material> = new Set();
 
   constructor(maxAnisotropy = 4) {
+    this.maxAnisotropy = maxAnisotropy;
     this.brushedBump = createBrushedMetalBumpTexture(maxAnisotropy);
     this.stippleBump = createGripStippleBumpTexture(maxAnisotropy);
 
@@ -96,6 +230,33 @@ export class StudioMaterialPool {
     return this.allPooledMaterials;
   }
 
+  private getPatternTexture(
+    pattern: Exclude<CerakotePatternMode, 'none'>,
+    baseHex: string,
+    secondaryHex: string
+  ): THREE.CanvasTexture {
+    const key = `${pattern}|${baseHex.toLowerCase()}|${secondaryHex.toLowerCase()}`;
+    const existing = this.patternTextureCache.get(key);
+    if (existing) return existing;
+
+    // Cap cache size to prevent GPU memory growth
+    if (this.patternTextureCache.size > 24) {
+      const firstKey = this.patternTextureCache.keys().next().value;
+      if (firstKey) {
+        this.patternTextureCache.get(firstKey)?.dispose();
+        this.patternTextureCache.delete(firstKey);
+      }
+    }
+    const created = createCerakotePatternTexture(
+      pattern,
+      baseHex,
+      secondaryHex,
+      this.maxAnisotropy
+    );
+    this.patternTextureCache.set(key, created);
+    return created;
+  }
+
   public syncMaterials(params: {
     globalFinish: FinishId;
     slotFinishes: Partial<Record<SlotCategory, FinishId>>;
@@ -103,9 +264,21 @@ export class StudioMaterialPool {
     selectedSlot: SlotCategory | null;
     hoveredSlot: SlotCategory | null;
     previewSlot: SlotCategory | null;
+    cerakotePattern?: CerakotePatternMode;
+    cerakoteSecondaryHex?: string;
+    cerakoteSlots?: SlotCategory[];
   }): void {
-    const { globalFinish, slotFinishes, visualMode, selectedSlot, hoveredSlot, previewSlot } =
-      params;
+    const {
+      globalFinish,
+      slotFinishes,
+      visualMode,
+      selectedSlot,
+      hoveredSlot,
+      previewSlot,
+      cerakotePattern = 'none',
+      cerakoteSecondaryHex = '#64748B',
+      cerakoteSlots = [],
+    } = params;
 
     const isXray = visualMode === 'xray';
     const isSimplified = visualMode === 'simplified';
@@ -128,6 +301,7 @@ export class StudioMaterialPool {
       const highlightIntensity = isPreview ? 0.38 : isSelected ? 0.26 : isHovered ? 0.15 : 0;
 
       if (isXray) {
+        set.primary.map = null;
         set.primary.color.set(isSelected ? '#6366F1' : '#94A3B8');
         set.primary.metalness = 0.1;
         set.primary.roughness = 0.35;
@@ -166,6 +340,7 @@ export class StudioMaterialPool {
             : slot === 'FRAME'
               ? '#E2E8F0'
               : '#D4DBE6';
+        set.primary.map = null;
         set.primary.color.set(clayShade);
         set.primary.metalness = 0.05;
         set.primary.roughness = 0.84;
@@ -202,11 +377,38 @@ export class StudioMaterialPool {
 
       // Classic & Exploded full PBR mode
       const isFramePolymer = slot === 'FRAME' && finishId === 'black-nitride';
+      const applyPattern = cerakotePattern !== 'none' && cerakoteSlots.includes(slot);
 
-      set.primary.color.set(finish.colorHex);
-      set.primary.metalness = isFramePolymer ? 0.22 : finish.metalness;
-      set.primary.roughness = isFramePolymer ? 0.62 : finish.roughness;
-      set.primary.clearcoat = isFramePolymer ? 0.05 : finish.clearcoat;
+      if (applyPattern) {
+        set.primary.map = this.getPatternTexture(
+          cerakotePattern,
+          finish.colorHex,
+          cerakoteSecondaryHex
+        );
+        set.primary.color.set('#FFFFFF');
+      } else {
+        set.primary.map = null;
+        set.primary.color.set(finish.colorHex);
+      }
+
+      set.primary.metalness =
+        applyPattern && cerakotePattern === 'carbon-weave'
+          ? 0.45
+          : isFramePolymer
+            ? 0.22
+            : finish.metalness;
+      set.primary.roughness =
+        applyPattern && cerakotePattern === 'carbon-weave'
+          ? 0.34
+          : isFramePolymer
+            ? 0.62
+            : finish.roughness;
+      set.primary.clearcoat =
+        applyPattern && cerakotePattern === 'carbon-weave'
+          ? 0.65
+          : isFramePolymer
+            ? 0.05
+            : finish.clearcoat;
       set.primary.clearcoatRoughness = finish.clearcoatRoughness;
       set.primary.anisotropy = isFramePolymer ? 0 : finish.anisotropy;
       set.primary.iridescence = isFramePolymer ? 0 : finish.iridescence;
@@ -255,6 +457,8 @@ export class StudioMaterialPool {
   public dispose(): void {
     this.brushedBump.dispose();
     this.stippleBump.dispose();
+    this.patternTextureCache.forEach((tex) => tex.dispose());
+    this.patternTextureCache.clear();
     this.allPooledMaterials.forEach((m) => m.dispose());
     this.allPooledMaterials.clear();
     this.slotMaterials.clear();

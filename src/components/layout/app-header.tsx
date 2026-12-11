@@ -1,17 +1,19 @@
 import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { LogIn, LogOut, Menu, Save, X } from 'lucide-react';
+import { Box, LogIn, LogOut, Menu, Save, Settings, X } from 'lucide-react';
 import { PLATFORMS } from '../../lib/catalog/platforms';
 import { useAuthStore } from '../../stores/auth-store';
 import { useCustomizationStore } from '../../stores/customization-store';
+import { useViewportStore } from '../../stores/viewport-store';
+import { ImageTo3DDialog } from '../studio/image-to-3d-dialog';
 import { SaveBuildDialog } from '../ui/save-build-dialog';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Studio' },
+  { to: '/vault', label: 'Gun Vault' },
   { to: '/catalog', label: 'Catalog' },
   { to: '/range', label: 'Virtual Range' },
   { to: '/builds', label: 'My Builds' },
-  { to: '/settings', label: 'Settings' },
 ];
 
 export const AppHeader: React.FC = () => {
@@ -22,6 +24,8 @@ export const AppHeader: React.FC = () => {
   const signingIn = useAuthStore((s) => s.signingIn);
   const signIn = useAuthStore((s) => s.signIn);
   const signOut = useAuthStore((s) => s.signOut);
+  const imageTo3DOpen = useViewportStore((s) => s.imageTo3DOpen);
+  const setImageTo3DOpen = useViewportStore((s) => s.setImageTo3DOpen);
   const [saveOpen, setSaveOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -111,12 +115,35 @@ export const AppHeader: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setImageTo3DOpen(true)}
+            title="Convert any photograph into a realistic 3D model"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-3 py-2 text-xs font-semibold text-[#4338CA] whitespace-nowrap transition-colors hover:bg-[#E0E7FF]"
+          >
+            <Box className="h-3.5 w-3.5" />
+            Image to 3D
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSaveOpen(true)}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#6366F1] px-3.5 py-2 text-xs font-medium text-white whitespace-nowrap transition-colors hover:bg-[#4F46E5]"
           >
             <Save className="h-3.5 w-3.5" />
             Save Build
           </button>
+
+          <Link
+            to="/settings"
+            title="Workspace Settings"
+            aria-label="Workspace Settings"
+            className={`hidden shrink-0 rounded-lg border p-2 transition-colors md:inline-flex ${
+              location.pathname.startsWith('/settings')
+                ? 'border-[#6366F1] bg-[#EEF2FF] text-[#4F46E5]'
+                : 'border-[#E5E7EB] bg-white text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#111827]'
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </Link>
 
           <button
             type="button"
@@ -133,7 +160,7 @@ export const AppHeader: React.FC = () => {
       {mobileMenuOpen && (
         <div className="border-b border-[#E5E7EB] bg-white px-4 py-3 md:hidden">
           <div className="flex flex-col gap-1">
-            {NAV_ITEMS.map((item) => {
+            {[...NAV_ITEMS, { to: '/settings', label: 'Settings' }].map((item) => {
               const isActive =
                 item.to === '/'
                   ? location.pathname === '/'
@@ -184,6 +211,7 @@ export const AppHeader: React.FC = () => {
       )}
 
       <SaveBuildDialog open={saveOpen} onOpenChange={setSaveOpen} />
+      <ImageTo3DDialog open={imageTo3DOpen} onOpenChange={setImageTo3DOpen} />
     </>
   );
 };

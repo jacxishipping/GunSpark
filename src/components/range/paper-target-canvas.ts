@@ -27,10 +27,20 @@ export function evaluatePaperHit(u: number, v: number): {
   };
 }
 
+function seededRand(seed: number): () => number {
+  let s = Math.floor(seed * 2147483647) % 2147483647;
+  if (s <= 0) s += 2147483646;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
 export function drawPaperTarget(
   ctx: CanvasRenderingContext2D,
   size: number,
-  hits: PaperHitPoint[]
+  hits: PaperHitPoint[],
+  latestTearProgress = 1
 ): void {
   const cx = size / 2;
   const cy = size / 2;
@@ -86,24 +96,84 @@ export function drawPaperTarget(
   ctx.lineTo(cx, cy + size * 0.02);
   ctx.stroke();
 
-  // Plot virtual impact marks
+  // Plot virtual impact marks with procedural radial paper tears & curled paper flaps
   for (let i = 0; i < hits.length; i++) {
     const h = hits[i];
     const x = h.u * size;
     const y = (1 - h.v) * size;
     const isLatest = i === hits.length - 1;
+    const rawT = isLatest ? Math.max(0.08, Math.min(1, latestTearProgress)) : 1;
+    // Smooth cubic ease-out so tear rips open briskly and settles
+    const easeT = 1 - Math.pow(1 - rawT, 3);
 
-    // Outer paper tear ring
+    const rand = seededRand((h.u * 7919 + h.v * 6271 + (i + 1) * 131) % 99991);
+    const coreR = size * 0.0115 * (0.55 + 0.45 * easeT);
+    const rayCount = 7;
+
+    // 1. Subtle charcoal wipe halo around the puncture
+    const haloGrad = ctx.createRadialGradient(x, y, coreR * 0.7, x, y, coreR * 2.15);
+    haloGrad.addColorStop(0, 'rgba(15, 23, 42, 0.34)');
+    haloGrad.addColorStop(0.55, 'rgba(51, 65, 85, 0.14)');
+    haloGrad.addColorStop(1, 'rgba(51, 65, 85, 0)');
     ctx.beginPath();
-    ctx.arc(x, y, size * 0.015, 0, Math.PI * 2);
-    ctx.fillStyle = isLatest ? '#4F46E5' : '#111827';
+    ctx.arc(x, y, coreR * 2.15, 0, Math.PI * 2);
+    ctx.fillStyle = haloGrad;
     ctx.fill();
 
-    // Inner puncture core
+    // 2. Jagged radial tear slits + curled paper flaps
+    const angles: number[] = [];
+    const tearLens: number[] = [];
+    for (let r = 0; r < rayCount; r++) {
+      const baseAngle = (r / rayCount) * Math.PI * 2 + (rand() - 0.5) * 0.48;
+      const len = coreR * (1.45 + rand() * 1.45) * easeT;
+      angles.push(baseAngle);
+      tearLens.push(len);
+
+      // Torn white-edged curled paper flap beside slit
+      const flapAngle = baseAngle + 0.24;
+      const flapLen = len * 0.82;
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(baseAngle) * coreR * 0.85, y + Math.sin(baseAngle) * coreR * 0.85);
+      ctx.lineTo(x + Math.cos(baseAngle) * len, y + Math.sin(baseAngle) * len);
+      ctx.lineTo(x + Math.cos(flapAngle) * flapLen, y + Math.sin(flapAngle) * flapLen);
+      ctx.closePath();
+      ctx.fillStyle = h.ringScore === 10 ? '#E0E7FF' : '#F8FAFC';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(100, 116, 139, 0.45)';
+      ctx.lineWidth = Math.max(0.7, size * 0.0018);
+      ctx.stroke();
+
+      // Sharp dark radial tear fissure
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(baseAngle) * coreR * 0.65, y + Math.sin(baseAngle) * coreR * 0.65);
+      ctx.lineTo(x + Math.cos(baseAngle) * len, y + Math.sin(baseAngle) * len);
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.lineWidth = Math.max(0.9, size * 0.0024);
+      ctx.stroke();
+    }
+
+    // 3. Irregular torn puncture cavity
     ctx.beginPath();
-    ctx.arc(x, y, size * 0.007, 0, Math.PI * 2);
-    ctx.fillStyle = isLatest ? '#EEF2FF' : '#475569';
+    for (let r = 0; r < rayCount; r++) {
+      const a = angles[r];
+      const jaggedR = coreR * (0.82 + rand() * 0.42);
+      const px = x + Math.cos(a) * jaggedR;
+      const py = y + Math.sin(a) * jaggedR;
+      if (r === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#0F172A';
     ctx.fill();
+
+    // Subtle crisp indigo indicator halo on the most recent hit
+    if (isLatest) {
+      ctx.beginPath();
+      ctx.arc(x, y, coreR * (1.28 + (1 - easeT) * 0.8), 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(79, 70, 229, ${(0.75 * (1 - rawT * 0.35)).toFixed(2)})`;
+      ctx.lineWidth = Math.max(1.2, size * 0.0035);
+      ctx.stroke();
+    }
   }
 }
 

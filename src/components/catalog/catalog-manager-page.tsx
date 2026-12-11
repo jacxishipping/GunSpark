@@ -6,12 +6,14 @@ import {
   Check,
   Download,
   ExternalLink,
+  FileJson2,
   FileSpreadsheet,
   Plus,
   Search,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { VisualAnalysisDialog } from '../studio/visual-analysis-dialog';
 import { FINISH_LIST } from '../../lib/catalog/finishes';
 import {
   DEFAULT_VARIANT_BY_SLOT,
@@ -68,6 +70,7 @@ export const CatalogManagerPage: React.FC = () => {
   const [stagedFileName, setStagedFileName] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [analysisOpen, setAnalysisOpen] = useState(false);
   const bulkInputRef = useRef<HTMLInputElement | null>(null);
 
   // Single custom item form state
@@ -297,6 +300,14 @@ export const CatalogManagerPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setAnalysisOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-3.5 py-2 text-xs font-medium text-[#4F46E5] transition-colors hover:bg-[#E0E7FF]"
+          >
+            <FileJson2 className="h-3.5 w-3.5" />
+            Analysis JSON
+          </button>
+          <button
+            type="button"
             onClick={() =>
               downloadTextFile('true-precision-catalog-template.csv', generateSampleCatalogCsv(), 'text/csv')
             }
@@ -378,7 +389,9 @@ export const CatalogManagerPage: React.FC = () => {
               Drop your .csv or .json catalog here, or click to browse
             </p>
             <p className="mt-1 text-[11px] text-[#64748B]">
-              {stagedFileName ? `Selected: ${stagedFileName}` : 'Supports standard spreadsheets exported from Excel, Sheets, or Shopify'}
+              {stagedFileName
+                ? `Selected: ${stagedFileName}`
+                : 'Supports CSV spreadsheets, JSON product arrays, and visual_object_analysis JSON records'}
             </p>
           </div>
 
@@ -748,6 +761,12 @@ export const CatalogManagerPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      <VisualAnalysisDialog
+        open={analysisOpen}
+        onOpenChange={setAnalysisOpen}
+        navigateToStudioOnApply
+      />
     </div>
   );
 };
