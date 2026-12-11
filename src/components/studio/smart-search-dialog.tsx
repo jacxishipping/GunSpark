@@ -15,6 +15,7 @@ import { COMPONENT_BY_ID } from '../../lib/catalog/components';
 import { FINISHES } from '../../lib/catalog/finishes';
 import { PLATFORMS } from '../../lib/catalog/platforms';
 import { studioAudio } from '../../lib/simulation/audio';
+import { useCatalogStore } from '../../stores/catalog-store';
 import { useCustomizationStore } from '../../stores/customization-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
 import { useViewportStore } from '../../stores/viewport-store';
@@ -79,6 +80,7 @@ export const SmartSearchDialog: React.FC<SmartSearchDialogProps> = ({ open, onOp
   const setPlatform = useCustomizationStore((s) => s.setPlatform);
   const applyPreset = useCustomizationStore((s) => s.applyPreset);
   const setGlobalFinish = useCustomizationStore((s) => s.setGlobalFinish);
+  const customComponents = useCatalogStore((s) => s.customComponents);
 
   const selectSlot = useViewportStore((s) => s.selectSlot);
   const audioEnabled = usePreferencesStore((s) => s.audioEnabled);
@@ -165,6 +167,16 @@ export const SmartSearchDialog: React.FC<SmartSearchDialogProps> = ({ open, onOp
           mediaMimeType: attachedFile?.mimeType,
           platformId,
           limit: 12,
+          customComponents: customComponents.slice(0, 60).map((c) => ({
+            id: c.id,
+            name: c.name,
+            category: c.category,
+            material: c.material,
+            price: c.price,
+            description: c.description,
+            defaultFinish: c.defaultFinish,
+            compatiblePlatforms: c.compatiblePlatforms,
+          })),
         }),
       });
 

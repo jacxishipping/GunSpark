@@ -7,16 +7,21 @@ import { createServer as createViteServer } from 'vite';
 import {
   createRangeSession,
   deleteUserBuild,
+  deleteUserCustomComponent,
   getOrCreateUser,
   listUserBuilds,
+  listUserCustomComponents,
   listUserRangeSessions,
   renameUserBuild,
   upsertUserBuild,
+  upsertUserCustomComponents,
 } from './src/db/queries.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { runSmartSearch } from './src/server/smart-search.ts';
+import { customComponentSchema } from './src/lib/catalog/import-catalog.ts';
 import { savedBuildSchema, sanitizeBuildCompatibility } from './src/lib/validation/build-schema.ts';
 import type { SavedBuild } from './src/types/build.ts';
+import type { CatalogComponent } from './src/types/component.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,6 +45,25 @@ const smartSearchRequestSchema = z.object({
     .optional(),
   platformId: z.enum(['compact', 'fullsize', 'micro', 'rimfire']).default('compact'),
   limit: z.number().int().min(1).max(24).optional(),
+  customComponents: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(80),
+        name: z.string().min(1).max(80),
+        category: z.string().min(1).max(32),
+        material: z.string().min(1).max(80),
+        price: z.number().finite().min(0).max(50000),
+        description: z.string().min(1).max(260),
+        defaultFinish: z.string().min(1).max(40),
+        compatiblePlatforms: z.array(z.enum(['compact', 'fullsize', 'micro', 'rimfire'])).min(1),
+      })
+    )
+    .max(60)
+    .optional(),
+});
+
+const catalogImportRequestSchema = z.object({
+  components: z.array(customComponentSchema).min(1).max(100),
 });
 
 const renameBuildSchema = z.object({
@@ -59,7 +83,7 @@ const rangeSessionCreateSchema = z.object({
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '8mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   // =========================================================================
   // 1. Smart Semantic & Multimodal Search (gemini-embedding-2, server-side)
@@ -224,7 +248,73 @@ async function startServer() {
   });
 
   // =========================================================================
-  // 4. Vite Dev Middleware / Production Static Assets
+  // 4. Cloud SQL Custom Catalog API (Firebase Auth Protected)
+  // =========================================================================
+  app.get('/api/catalog', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const components = await listUserCustomComponents(req.user!.uid);
+      res.json({ components });
+    } catch (error: unknown) {
+      console.error('GET /api/catalog failed:', error);
+      const message = error instanceof Error ? error.message : 'Failed to load custom catalog.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/catalog/import', requireAuth, async (req: AuthRequest, res) => {
+    const parsed = catalogImportRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid catalog payload.', details: parsed.error.flatten() });
+      return;
+    }
+
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const saved = await upsertUserCustomComponents(
+        user.id,
+        parsed.data.components as CatalogComponent[]
+      );
+      res.status(200).json({ components: saved });
+    } catch (error: unknown) {
+      console.error('POST /api/catalog/import failed:', error);
+      const message = error instanceof Error ? error.message : 'Failed to import catalog items.';
+      const status = message.includes('permission') ? 403 : 500;
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.delete('/api/catalog/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const componentId = String(req.params['id'] || '');
+      const ok = await deleteUserCustomComponent(user.id, componentId);
+      if (!ok) {
+        res.status(404).json({ error: 'Catalog item not found.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      console.error('DELETE /api/catalog/:id failed:', error);
+      const message = error instanceof Error ? error.message : 'Failed to delete catalog item.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // =========================================================================
+  // 5. Vite Dev Middleware / Production Static Assets
   // =========================================================================
   const isProd = process.env['NODE_ENV'] === 'production';
   if (!isProd) {

@@ -2,6 +2,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { create } from 'zustand';
 import { auth, logOut, signInWithGoogle } from '../lib/firebase';
 import { useBuildStore } from './build-store';
+import { useCatalogStore } from './catalog-store';
 import { usePreferencesStore } from './preferences-store';
 
 interface AuthStoreState {
@@ -34,6 +35,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
       set({ user: firebaseUser, loading: false });
       if (firebaseUser) {
         void useBuildStore.getState().syncFromCloud();
+        void useCatalogStore.getState().syncFromCloud();
       }
     });
   },
@@ -45,10 +47,13 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
       set({ user: cred.user, signingIn: false });
       usePreferencesStore.getState().pushToast({
         title: `Signed in as ${cred.user.displayName || cred.user.email || 'Account'}`,
-        description: 'Your builds and range sessions now sync to your account.',
+        description: 'Your builds, custom catalog, and range sessions now sync to your account.',
         tone: 'success',
       });
-      await useBuildStore.getState().syncFromCloud();
+      await Promise.all([
+        useBuildStore.getState().syncFromCloud(),
+        useCatalogStore.getState().syncFromCloud(),
+      ]);
     } catch (error: unknown) {
       set({ signingIn: false });
       const code = (error as { code?: string })?.code;

@@ -84,4 +84,7 @@ export interface CatalogComponent {
   geometryVariant: GeometryVariant;
   modifiers: CosmeticModifiers;
   featured?: boolean;
+  isCustom?: boolean;
+  modelDataUrl?: string | null;
+  modelFileName?: string | null;
 }

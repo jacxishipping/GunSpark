@@ -1,6 +1,7 @@
 import React, { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { BuildsPage } from './components/builds/builds-page';
+import { CatalogManagerPage } from './components/catalog/catalog-manager-page';
 import { AppHeader } from './components/layout/app-header';
 import { RangeWorkspace } from './components/range/range-workspace';
 import { SettingsPage } from './components/settings/settings-page';
@@ -61,6 +62,7 @@ export default function App() {
           <div className="min-h-0 flex-1">
             <Routes>
               <Route path="/" element={<StudioWorkspace />} />
+              <Route path="/catalog" element={<CatalogManagerPage />} />
               <Route path="/range" element={<RangeWorkspace />} />
               <Route path="/builds" element={<BuildsPage />} />
               <Route path="/settings" element={<SettingsPage />} />

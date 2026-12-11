@@ -3,11 +3,13 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { COMPONENT_BY_ID } from '../../lib/catalog/components';
 import { studioAudio } from '../../lib/simulation/audio';
+import { useCatalogStore } from '../../stores/catalog-store';
 import { useCustomizationStore } from '../../stores/customization-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
 import { useViewportStore } from '../../stores/viewport-store';
 import type { SlotCategory } from '../../types/component';
 import { CAMERA_PRESETS, SmoothCameraRig } from './camera-controller';
+import { loadNormalizedSlotModel } from './custom-model-loader';
 import { StudioMaterialPool } from './material-pool';
 import {
   buildPlatformModel,
@@ -37,6 +39,7 @@ export const SceneCanvas: React.FC = () => {
   const slotFinishes = useCustomizationStore((s) => s.slotFinishes);
   const previewComponentId = useCustomizationStore((s) => s.previewComponentId);
   const equipComponent = useCustomizationStore((s) => s.equipComponent);
+  const customComponents = useCatalogStore((s) => s.customComponents);
 
   const cameraPreset = useViewportStore((s) => s.cameraPreset);
   const cameraTransitionNonce = useViewportStore((s) => s.cameraTransitionNonce);
@@ -437,8 +440,56 @@ export const SceneCanvas: React.FC = () => {
     });
 
     eng.requestRender();
+
+    // Load any attached custom .glb/.gltf 3D models into their corresponding slot groups
+    let cancelled = false;
+    const effectiveEquipped: Record<string, string | null> = { ...equipped };
+    if (previewComponentId) {
+      const previewComp = COMPONENT_BY_ID[previewComponentId];
+      if (previewComp && previewComp.compatiblePlatforms.includes(platformId)) {
+        effectiveEquipped[previewComp.category] = previewComp.id;
+      }
+    }
+
+    for (const [slotKey, compId] of Object.entries(effectiveEquipped)) {
+      if (!compId) continue;
+      const comp = COMPONENT_BY_ID[compId];
+      if (!comp?.modelDataUrl) continue;
+      const slot = slotKey as SlotCategory;
+      const slotGroup = built.slotGroups[slot];
+      if (!slotGroup) continue;
+
+      slotGroup.updateMatrixWorld(true);
+      const targetBox = new THREE.Box3().setFromObject(slotGroup);
+      // Transform world box back into slotGroup's local coordinates
+      const invMat = new THREE.Matrix4().copy(slotGroup.matrixWorld).invert();
+      targetBox.applyMatrix4(invMat);
+
+      void loadNormalizedSlotModel(comp.modelDataUrl, slot, targetBox)
+        .then((customGroup) => {
+          if (cancelled || eng.currentModel !== built) {
+            disposeObject3D(customGroup, eng.materialPool.getProtectedMaterialSet());
+            return;
+          }
+          // Replace procedural placeholder meshes with uploaded 3D model
+          while (slotGroup.children.length > 0) {
+            const child = slotGroup.children[0];
+            slotGroup.remove(child);
+            disposeObject3D(child, eng.materialPool.getProtectedMaterialSet());
+          }
+          slotGroup.add(customGroup);
+          eng.requestRender();
+        })
+        .catch(() => {
+          // Keep procedural fallback geometry silently if model parsing fails
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [platformId, equipped, previewComponentId]);
+  }, [platformId, equipped, previewComponentId, customComponents]);
 
   // 3. Instant material & visual mode updates without recreating scene or geometry
   useEffect(() => {

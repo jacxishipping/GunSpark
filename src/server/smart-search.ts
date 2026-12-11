@@ -160,12 +160,24 @@ async function getOrBuildCorpusEmbeddings(): Promise<EmbeddedCorpusEntry[]> {
   return corpusCachePromise;
 }
 
+export interface SmartSearchCustomComponent {
+  id: string;
+  name: string;
+  category: string;
+  material: string;
+  price: number;
+  description: string;
+  defaultFinish: string;
+  compatiblePlatforms: PlatformId[];
+}
+
 export interface SmartSearchInput {
   query?: string;
   mediaBase64?: string;
   mediaMimeType?: string;
   platformId: PlatformId;
   limit?: number;
+  customComponents?: SmartSearchCustomComponent[];
 }
 
 export async function runSmartSearch(input: SmartSearchInput): Promise<{
@@ -174,7 +186,50 @@ export async function runSmartSearch(input: SmartSearchInput): Promise<{
   modalities: string[];
 }> {
   const ai = getGeminiClient();
-  const entries = await getOrBuildCorpusEmbeddings();
+  const baseEntries = await getOrBuildCorpusEmbeddings();
+
+  let entries: EmbeddedCorpusEntry[] = baseEntries;
+
+  // Embed user-uploaded custom catalog components dynamically alongside built-in items
+  if (input.customComponents && input.customComponents.length > 0) {
+    const customItems: SearchableItem[] = input.customComponents.slice(0, 60).map((comp) => ({
+      kind: 'component',
+      id: comp.id,
+      title: comp.name,
+      subtitle: `Custom ${comp.category} · ${comp.material} · $${comp.price}`,
+      description: comp.description,
+      category: comp.category,
+      compatiblePlatforms: comp.compatiblePlatforms,
+      textForEmbedding: [
+        `Custom uploaded component: ${comp.name}`,
+        `Slot category: ${comp.category}`,
+        `Material: ${comp.material}`,
+        `Default finish: ${comp.defaultFinish}`,
+        `Description: ${comp.description}`,
+        `Platforms: ${comp.compatiblePlatforms.join(', ')}`,
+      ].join('. '),
+    }));
+
+    const customEmbedRes = await ai.models.embedContent({
+      model: 'gemini-embedding-2',
+      contents: customItems.map((item) => ({
+        parts: [{ text: item.textForEmbedding }],
+      })),
+    });
+
+    const customVectors = customEmbedRes.embeddings ?? [];
+    if (customVectors.length === customItems.length) {
+      const customEntries: EmbeddedCorpusEntry[] = customItems.map((item, idx) => {
+        const vector = customVectors[idx]?.values ?? [];
+        return {
+          item,
+          vector,
+          norm: vectorNorm(vector),
+        };
+      });
+      entries = [...customEntries, ...baseEntries];
+    }
+  }
 
   const parts: Array<string | { inlineData: { data: string; mimeType: string } }> = [];
   const modalities: string[] = [];

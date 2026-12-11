@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Check, GripVertical, Search, Sparkles, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Check, GripVertical, Search, Sparkles, Upload, X } from 'lucide-react';
 import { CATALOG_COMPONENTS } from '../../lib/catalog/components';
 import { PLATFORM_LIST } from '../../lib/catalog/platforms';
 import { studioAudio } from '../../lib/simulation/audio';
 import { formatCurrency, formatWeight } from '../../lib/utils/cn';
+import { useCatalogStore } from '../../stores/catalog-store';
 import { useCustomizationStore } from '../../stores/customization-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
 import { useViewportStore, type CatalogSortOption } from '../../stores/viewport-store';
@@ -38,11 +40,13 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
   const audioVolume = usePreferencesStore((s) => s.audioVolume);
   const pushToast = usePreferencesStore((s) => s.pushToast);
 
+  const customComponents = useCatalogStore((s) => s.customComponents);
   const [smartSearchOpen, setSmartSearchOpen] = useState(false);
 
   const filteredComponents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = CATALOG_COMPONENTS.filter((comp) => {
+    const combined = [...customComponents, ...CATALOG_COMPONENTS];
+    const list = combined.filter((comp) => {
       if (activeCategoryFilter !== 'ALL' && comp.category !== activeCategoryFilter) {
         return false;
       }
@@ -74,7 +78,7 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
           return (b.featured ? 1 : 0) - (a.featured ? 1 : 0) || a.name.localeCompare(b.name);
       }
     });
-  }, [platformId, activeCategoryFilter, searchQuery, sortBy]);
+  }, [customComponents, platformId, activeCategoryFilter, searchQuery, sortBy]);
 
   const handlePlatformChange = (nextPlatform: PlatformId) => {
     if (nextPlatform === platformId) return;
@@ -94,7 +98,13 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
       <div className="border-b border-[#E5E7EB] p-4">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-semibold text-[#111827]">Platform Family</h2>
-          <span className="text-[11px] text-[#64748B]">4 modular series</span>
+          <Link
+            to="/catalog"
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] transition-colors hover:text-[#4338CA]"
+          >
+            <Upload className="h-3 w-3" />
+            Upload Catalog
+          </Link>
         </div>
 
         <div className="mt-2.5 grid grid-cols-2 gap-1.5">
@@ -279,7 +289,14 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-1.5">
-                      <p className="truncate text-xs font-semibold text-[#111827]">{comp.name}</p>
+                      <p className="truncate text-xs font-semibold text-[#111827]">
+                        {comp.name}
+                        {comp.isCustom && (
+                          <span className="ml-1.5 text-[10px] font-medium text-[#4F46E5]">
+                            {comp.modelDataUrl ? '· 3D' : '· Custom'}
+                          </span>
+                        )}
+                      </p>
                       {isCompatible && (
                         <GripVertical
                           className="h-3.5 w-3.5 shrink-0 text-[#CBD5E1] opacity-0 transition-opacity group-hover:opacity-100"

@@ -8,6 +8,7 @@ import { SaveBuildDialog } from '../ui/save-build-dialog';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Studio' },
+  { to: '/catalog', label: 'Catalog' },
   { to: '/range', label: 'Virtual Range' },
   { to: '/builds', label: 'My Builds' },
   { to: '/settings', label: 'Settings' },

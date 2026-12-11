@@ -735,10 +735,25 @@ export const CATALOG_COMPONENTS: CatalogComponent[] = [
   },
 ];
 
+export const BUILTIN_COMPONENT_IDS = new Set(CATALOG_COMPONENTS.map((c) => c.id));
+
 export const COMPONENT_BY_ID: Record<string, CatalogComponent> = Object.fromEntries(
   CATALOG_COMPONENTS.map((c) => [c.id, c])
 );
 
+export function syncCustomComponentsIntoRegistry(customItems: CatalogComponent[]): void {
+  for (const key of Object.keys(COMPONENT_BY_ID)) {
+    if (!BUILTIN_COMPONENT_IDS.has(key)) {
+      delete COMPONENT_BY_ID[key];
+    }
+  }
+  for (const item of customItems) {
+    if (!BUILTIN_COMPONENT_IDS.has(item.id)) {
+      COMPONENT_BY_ID[item.id] = { ...item, isCustom: true };
+    }
+  }
+}
+
 export function getCompatibleComponents(platformId: PlatformId): CatalogComponent[] {
-  return CATALOG_COMPONENTS.filter((c) => c.compatiblePlatforms.includes(platformId));
+  return Object.values(COMPONENT_BY_ID).filter((c) => c.compatiblePlatforms.includes(platformId));
 }
