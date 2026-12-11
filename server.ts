@@ -36,6 +36,10 @@ import {
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { runGunsmithAdvisor } from './src/server/gunsmith-advisor.ts';
+import {
+  generateCatalogComponentsFromImage,
+  generateVaultFirearmFromImage,
+} from './src/server/image-generator.ts';
 import { analyzeImageFor3DReconstruction } from './src/server/image-to-3d.ts';
 import { runSmartSearch } from './src/server/smart-search.ts';
 import { customComponentSchema } from './src/lib/catalog/import-catalog.ts';
@@ -99,6 +103,31 @@ const imageTo3DRequestSchema = z.object({
   detailPreset: z
     .enum(['photoreal-studio', 'high-relief', 'modular-cad'])
     .default('photoreal-studio'),
+  notes: z.string().trim().max(300).optional(),
+});
+
+const vaultFromImageRequestSchema = z.object({
+  imageBase64: z
+    .string()
+    .min(128, 'Image payload is too small.')
+    .max(8_000_000, 'Image exceeds the 6MB upload limit.')
+    .regex(/^[A-Za-z0-9+/=\s]+$/, 'Invalid base64 image encoding.'),
+  mimeType: z
+    .string()
+    .refine((m) => ALLOWED_IMAGE_TO_3D_MIMES.has(m), 'Upload a PNG, JPEG, or WebP image.'),
+  notes: z.string().trim().max(300).optional(),
+});
+
+const catalogFromImageRequestSchema = z.object({
+  imageBase64: z
+    .string()
+    .min(128, 'Image payload is too small.')
+    .max(8_000_000, 'Image exceeds the 6MB upload limit.')
+    .regex(/^[A-Za-z0-9+/=\s]+$/, 'Invalid base64 image encoding.'),
+  mimeType: z
+    .string()
+    .refine((m) => ALLOWED_IMAGE_TO_3D_MIMES.has(m), 'Upload a PNG, JPEG, or WebP image.'),
+  mode: z.enum(['single', 'breakdown']).default('breakdown'),
   notes: z.string().trim().max(300).optional(),
 });
 
@@ -340,6 +369,65 @@ async function startServer() {
     } catch (error: unknown) {
       console.error('AI Gunsmith Advisor failed:', error);
       res.status(502).json({ error: 'Unable to generate gunsmith recommendations right now.' });
+    }
+  });
+
+  // =========================================================================
+  // 1d. Create Vault Firearm from Image (gemini-4-hydrogen)
+  // =========================================================================
+  app.post('/api/ai/vault-from-image', async (req, res) => {
+    const parsed = vaultFromImageRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Please upload a valid PNG, JPEG, or WebP photo under 6MB.',
+      });
+      return;
+    }
+
+    try {
+      const result = await generateVaultFirearmFromImage({
+        imageBase64: parsed.data.imageBase64.replace(/\s+/g, ''),
+        mimeType: parsed.data.mimeType,
+        notes: parsed.data.notes,
+      });
+      res.json(result);
+    } catch (error: unknown) {
+      console.error('POST /api/ai/vault-from-image failed:', error);
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to identify a firearm from that image right now.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // =========================================================================
+  // 1e. Generate Catalog Component(s) from Image (gemini-4-hydrogen)
+  // =========================================================================
+  app.post('/api/ai/catalog-from-image', async (req, res) => {
+    const parsed = catalogFromImageRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Please upload a valid PNG, JPEG, or WebP photo under 6MB.',
+      });
+      return;
+    }
+
+    try {
+      const result = await generateCatalogComponentsFromImage({
+        imageBase64: parsed.data.imageBase64.replace(/\s+/g, ''),
+        mimeType: parsed.data.mimeType,
+        mode: parsed.data.mode,
+        notes: parsed.data.notes,
+      });
+      res.json(result);
+    } catch (error: unknown) {
+      console.error('POST /api/ai/catalog-from-image failed:', error);
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to generate components from that image right now.';
+      res.status(502).json({ error: message });
     }
   });
 

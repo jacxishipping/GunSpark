@@ -10,10 +10,12 @@ import {
   FileSpreadsheet,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { VisualAnalysisDialog } from '../studio/visual-analysis-dialog';
+import { CatalogFromImageDialog } from './catalog-from-image-dialog';
 import { FINISH_LIST } from '../../lib/catalog/finishes';
 import {
   DEFAULT_VARIANT_BY_SLOT,
@@ -71,6 +73,7 @@ export const CatalogManagerPage: React.FC = () => {
   const [importing, setImporting] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [analysisOpen, setAnalysisOpen] = useState(false);
+  const [imageGenOpen, setImageGenOpen] = useState(false);
   const bulkInputRef = useRef<HTMLInputElement | null>(null);
 
   // Single custom item form state
@@ -300,8 +303,16 @@ export const CatalogManagerPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setImageGenOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#4338CA]"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Generate from Image
+          </button>
+          <button
+            type="button"
             onClick={() => setAnalysisOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-3.5 py-2 text-xs font-medium text-[#4F46E5] transition-colors hover:bg-[#E0E7FF]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-3.5 py-2 text-xs font-medium text-[#4F46E5] whitespace-nowrap transition-colors hover:bg-[#E0E7FF]"
           >
             <FileJson2 className="h-3.5 w-3.5" />
             Analysis JSON
@@ -449,12 +460,24 @@ export const CatalogManagerPage: React.FC = () => {
 
         {/* Column 2: Add Single Product + 3D Model (.glb/.gltf) */}
         <section className="rounded-xl border border-[#E5E7EB] bg-white p-5">
-          <div className="flex items-center gap-2">
-            <Plus className="h-4 w-4 text-[#6366F1]" />
-            <h2 className="text-sm font-semibold text-[#111827]">Add Custom Component &amp; 3D Model</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Plus className="h-4 w-4 text-[#6366F1]" />
+              <h2 className="text-sm font-semibold text-[#111827]">
+                Add Custom Component &amp; 3D Model
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setImageGenOpen(true)}
+              className="inline-flex items-center gap-1 rounded-md border border-[#C7D2FE] bg-[#EEF2FF] px-2.5 py-1 text-[11px] font-semibold text-[#4F46E5] transition-colors hover:bg-[#E0E7FF]"
+            >
+              <Sparkles className="h-3 w-3" />
+              Auto-Fill from Image
+            </button>
           </div>
           <p className="mt-1 text-xs text-[#64748B]">
-            Create an individual catalog part and optionally attach a `.glb` or self-contained `.gltf` mesh (up to 4 MB).
+            Create an individual catalog part manually, generate parts from a photo, or attach a `.glb` / `.gltf` mesh (up to 4 MB).
           </p>
 
           <form onSubmit={(e) => void handleCreateSingle(e)} className="mt-4 space-y-3">
@@ -761,6 +784,11 @@ export const CatalogManagerPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      <CatalogFromImageDialog
+        open={imageGenOpen}
+        onOpenChange={setImageGenOpen}
+      />
 
       <VisualAnalysisDialog
         open={analysisOpen}

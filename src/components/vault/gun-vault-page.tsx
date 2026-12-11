@@ -14,6 +14,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Sparkles,
   Star,
   Table2,
   Trash2,
@@ -40,6 +41,7 @@ import {
 import { BuildSilhouettePreview } from '../builds/build-silhouette-preview';
 import { Vault3DSafeCanvas } from './vault-3d-safe-canvas';
 import { VaultFirearmDialog } from './vault-firearm-dialog';
+import { VaultFromImageDialog } from './vault-from-image-dialog';
 import { VaultInsuranceReportDialog } from './vault-insurance-report-dialog';
 import { VaultAmmoPanel, VaultMaintenancePanel } from './vault-logistics-panels';
 
@@ -113,6 +115,7 @@ export const GunVaultPage: React.FC = () => {
   const [showSerials, setShowSerials] = useState(false);
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [imageDialogOpen, setImageDialogOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [editingFirearm, setEditingFirearm] = useState<VaultFirearm | null>(null);
   const [seedFromStudio, setSeedFromStudio] = useState(false);
@@ -330,6 +333,14 @@ export const GunVaultPage: React.FC = () => {
           </button>
           <button
             type="button"
+            onClick={() => setImageDialogOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-3.5 py-2 text-xs font-semibold text-[#4F46E5] whitespace-nowrap transition-colors hover:bg-[#E0E7FF]"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Create from Image
+          </button>
+          <button
+            type="button"
             onClick={openAddManual}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-3.5 py-2 text-xs font-medium text-[#111827] whitespace-nowrap transition-colors hover:bg-[#F8FAFC]"
           >
@@ -535,11 +546,19 @@ export const GunVaultPage: React.FC = () => {
               ? 'Store your active 3D Studio build or add any firearm manually to track rack locations, serial numbers, and round counts.'
               : 'Try adjusting your status tab, safe location filter, or search query.'}
           </p>
-          <div className="mt-4 flex items-center justify-center gap-2">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setImageDialogOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#4338CA]"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Create from Image
+            </button>
             <button
               type="button"
               onClick={openStoreCurrentStudio}
-              className="rounded-lg bg-[#4F46E5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#4338CA]"
+              className="rounded-lg border border-[#E5E7EB] bg-white px-4 py-2 text-xs font-semibold text-[#111827] hover:bg-[#F8FAFC]"
             >
               Store Active Studio Gun
             </button>
@@ -855,6 +874,13 @@ export const GunVaultPage: React.FC = () => {
       )}
         </>
       )}
+
+      {/* Create Gun from Image Dialog */}
+      <VaultFromImageDialog
+        open={imageDialogOpen}
+        onOpenChange={setImageDialogOpen}
+        onCreatedAndOpenStudio={handleLoadInStudio}
+      />
 
       {/* Printable Insurance Valuation Report Dialog */}
       <VaultInsuranceReportDialog
