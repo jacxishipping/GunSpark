@@ -1,4 +1,4 @@
-import React, { Component, type ErrorInfo, type ReactNode } from 'react';
+import React, { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { BuildsPage } from './components/builds/builds-page';
 import { AppHeader } from './components/layout/app-header';
@@ -6,6 +6,7 @@ import { RangeWorkspace } from './components/range/range-workspace';
 import { SettingsPage } from './components/settings/settings-page';
 import { StudioWorkspace } from './components/studio/studio-workspace';
 import { ToastHost } from './components/ui/toast-host';
+import { useAuthStore } from './stores/auth-store';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -48,6 +49,10 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
 }
 
 export default function App() {
+  useEffect(() => {
+    useAuthStore.getState().init();
+  }, []);
+
   return (
     <AppErrorBoundary>
       <BrowserRouter>

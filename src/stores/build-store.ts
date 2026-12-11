@@ -1,9 +1,11 @@
 import { create } from 'zustand';
 import { PRESETS } from '../lib/catalog/presets';
+import { auth, authFetch } from '../lib/firebase';
 import { savedBuildSchema, sanitizeBuildCompatibility } from '../lib/validation/build-schema';
 import type { SavedBuild } from '../types/build';
 import type { SlotCategory } from '../types/component';
 import type { FinishId, PlatformId } from '../types/platform';
+import { usePreferencesStore } from './preferences-store';
 
 const STORAGE_KEY = 'true_precision_3d_pro_builds_v1';
 
@@ -90,10 +92,58 @@ function persistToStorage(builds: SavedBuild[]): void {
   }
 }
 
+async function syncBuildUpsertToCloud(build: SavedBuild): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    const res = await authFetch('/api/builds', {
+      method: 'POST',
+      body: JSON.stringify(build),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || 'Could not save build to cloud.');
+    }
+  } catch (error: unknown) {
+    usePreferencesStore.getState().pushToast({
+      title: 'Cloud sync paused',
+      description:
+        error instanceof Error
+          ? error.message
+          : 'Saved locally, but could not sync to cloud.',
+      tone: 'error',
+    });
+  }
+}
+
+async function syncBuildRenameToCloud(id: string, name: string): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await authFetch(`/api/builds/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    });
+  } catch {
+    // Kept locally; next full sync will reconcile
+  }
+}
+
+async function syncBuildDeleteToCloud(id: string): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    await authFetch(`/api/builds/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Ignore transient delete errors
+  }
+}
+
 interface BuildStoreState {
   builds: SavedBuild[];
   compareIds: [string | null, string | null];
+  syncingCloud: boolean;
 
+  syncFromCloud: () => Promise<void>;
   saveBuild: (payload: {
     id?: string | null;
     name: string;
@@ -116,6 +166,52 @@ interface BuildStoreState {
 export const useBuildStore = create<BuildStoreState>((set, get) => ({
   builds: loadFromStorage(),
   compareIds: [null, null],
+  syncingCloud: false,
+
+  syncFromCloud: async () => {
+    if (!auth.currentUser) return;
+    set({ syncingCloud: true });
+    try {
+      const res = await authFetch('/api/builds');
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Unable to load saved builds.');
+      }
+      const data = (await res.json()) as { builds?: SavedBuild[] };
+      const remoteBuilds = Array.isArray(data.builds) ? data.builds : [];
+
+      if (remoteBuilds.length > 0) {
+        // Merge remote cloud builds with any local-only custom builds (excluding sample templates once cloud has builds)
+        const remoteIds = new Set(remoteBuilds.map((b) => b.id));
+        const localOnly = get().builds.filter(
+          (b) => !remoteIds.has(b.id) && !b.id.startsWith('sample-')
+        );
+        const merged = [...remoteBuilds, ...localOnly];
+        persistToStorage(merged);
+        set({ builds: merged, syncingCloud: false });
+
+        // Push any local-only custom builds up to the user's cloud account
+        for (const localBuild of localOnly) {
+          void syncBuildUpsertToCloud(localBuild);
+        }
+      } else {
+        // First-time cloud user: seed their existing local custom/sample builds into their account
+        const current = get().builds;
+        set({ syncingCloud: false });
+        for (const b of current) {
+          void syncBuildUpsertToCloud(b);
+        }
+      }
+    } catch (error: unknown) {
+      set({ syncingCloud: false });
+      usePreferencesStore.getState().pushToast({
+        title: 'Sync notice',
+        description:
+          error instanceof Error ? error.message : 'Using locally cached builds.',
+        tone: 'info',
+      });
+    }
+  },
 
   saveBuild: (payload) => {
     const now = new Date().toISOString();
@@ -135,6 +231,7 @@ export const useBuildStore = create<BuildStoreState>((set, get) => ({
       const next = get().builds.map((b) => (b.id === existing.id ? updated : b));
       persistToStorage(next);
       set({ builds: next });
+      void syncBuildUpsertToCloud(updated);
       return updated;
     }
 
@@ -155,6 +252,7 @@ export const useBuildStore = create<BuildStoreState>((set, get) => ({
     const next = [created, ...get().builds];
     persistToStorage(next);
     set({ builds: next });
+    void syncBuildUpsertToCloud(created);
     return created;
   },
 
@@ -172,6 +270,7 @@ export const useBuildStore = create<BuildStoreState>((set, get) => ({
     const next = [copy, ...get().builds];
     persistToStorage(next);
     set({ builds: next });
+    void syncBuildUpsertToCloud(copy);
     return copy;
   },
 
@@ -183,6 +282,7 @@ export const useBuildStore = create<BuildStoreState>((set, get) => ({
     );
     persistToStorage(next);
     set({ builds: next });
+    void syncBuildRenameToCloud(id, trimmed);
   },
 
   deleteBuild: (id) => {
@@ -193,6 +293,7 @@ export const useBuildStore = create<BuildStoreState>((set, get) => ({
       builds: next,
       compareIds: [a === id ? null : a, b === id ? null : b],
     });
+    void syncBuildDeleteToCloud(id);
   },
 
   importBuilds: (incoming) => {
@@ -206,12 +307,19 @@ export const useBuildStore = create<BuildStoreState>((set, get) => ({
     const next = [...prepared, ...get().builds];
     persistToStorage(next);
     set({ builds: next });
+    for (const item of prepared) {
+      void syncBuildUpsertToCloud(item);
+    }
     return prepared.length;
   },
 
   clearAllBuilds: () => {
+    const existing = get().builds;
     persistToStorage([]);
     set({ builds: [], compareIds: [null, null] });
+    for (const b of existing) {
+      void syncBuildDeleteToCloud(b.id);
+    }
   },
 
   restoreFactorySamples: () => {
@@ -221,6 +329,9 @@ export const useBuildStore = create<BuildStoreState>((set, get) => ({
     const next = [...toAdd, ...get().builds];
     persistToStorage(next);
     set({ builds: next });
+    for (const item of toAdd) {
+      void syncBuildUpsertToCloud(item);
+    }
   },
 
   setCompareSlot: (index, buildId) =>

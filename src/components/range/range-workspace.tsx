@@ -1,14 +1,29 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, BookmarkCheck, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { PLATFORMS } from '../../lib/catalog/platforms';
+import { authFetch } from '../../lib/firebase';
 import { calculateBuildStatistics } from '../../lib/statistics/calculate-stats';
+import { useAuthStore } from '../../stores/auth-store';
 import { useCustomizationStore } from '../../stores/customization-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
 import { computePaperGroupSizeMm, useRangeStore } from '../../stores/range-store';
 import type { RangeDistanceM, TargetLayoutId } from '../../types/simulation';
 import { drawPaperTarget } from './paper-target-canvas';
 import { RangeScene } from './range-scene';
+
+interface SavedRangeSessionRecord {
+  id: number;
+  platformId: string;
+  layout: string;
+  distanceM: number;
+  totalShots: number;
+  totalHits: number;
+  accuracyPct: number;
+  totalScore: number;
+  paperGroupMm: number | null;
+  createdAt: string;
+}
 
 const LAYOUT_OPTIONS: Array<{ id: TargetLayoutId; label: string }> = [
   { id: 'standard', label: '3-Lane Standard' },
@@ -40,8 +55,36 @@ export const RangeWorkspace: React.FC = () => {
 
   const audioEnabled = usePreferencesStore((s) => s.audioEnabled);
   const setAudioEnabled = usePreferencesStore((s) => s.setAudioEnabled);
+  const pushToast = usePreferencesStore((s) => s.pushToast);
+
+  const user = useAuthStore((s) => s.user);
+  const signIn = useAuthStore((s) => s.signIn);
+
+  const [savingSession, setSavingSession] = useState(false);
+  const [savedSessions, setSavedSessions] = useState<SavedRangeSessionRecord[]>([]);
 
   const paperPreviewRef = useRef<HTMLCanvasElement | null>(null);
+
+  const loadSavedSessions = useCallback(async () => {
+    if (!user) {
+      setSavedSessions([]);
+      return;
+    }
+    try {
+      const res = await authFetch('/api/range/sessions');
+      if (!res.ok) return;
+      const data = (await res.json()) as { sessions?: SavedRangeSessionRecord[] };
+      if (Array.isArray(data.sessions)) {
+        setSavedSessions(data.sessions);
+      }
+    } catch {
+      // Non-blocking history fetch
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void loadSavedSessions();
+  }, [loadSavedSessions]);
 
   const buildStats = useMemo(
     () =>
@@ -67,6 +110,57 @@ export const RangeWorkspace: React.FC = () => {
   const totalHits = shots.filter((s) => s.hit).length;
   const accuracyPct = totalShots > 0 ? Math.round((totalHits / totalShots) * 100) : 0;
   const groupSizeMm = useMemo(() => computePaperGroupSizeMm(paperHits), [paperHits]);
+
+  const handleSaveSession = async () => {
+    if (totalShots === 0) {
+      pushToast({
+        title: 'No shots recorded yet',
+        description: 'Fire at least one virtual shot before saving a session.',
+        tone: 'info',
+      });
+      return;
+    }
+
+    if (!user) {
+      await signIn();
+      if (!useAuthStore.getState().user) return;
+    }
+
+    setSavingSession(true);
+    try {
+      const res = await authFetch('/api/range/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          platformId,
+          layout,
+          distanceM,
+          totalShots,
+          totalHits,
+          accuracyPct,
+          totalScore,
+          paperGroupMm: groupSizeMm,
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Could not save range session.');
+      }
+      pushToast({
+        title: 'Range session saved',
+        description: `Score ${totalScore} · ${accuracyPct}% accuracy recorded to your account.`,
+        tone: 'success',
+      });
+      await loadSavedSessions();
+    } catch (error: unknown) {
+      pushToast({
+        title: 'Unable to save session',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingSession(false);
+    }
+  };
 
   return (
     <div className="flex h-[calc(100vh-56px)] w-full flex-col overflow-hidden bg-[#F8FAFC] lg:flex-row">
@@ -138,6 +232,16 @@ export const RangeWorkspace: React.FC = () => {
               title={audioEnabled ? 'Mute audio' : 'Unmute audio'}
             >
               {audioEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSaveSession()}
+              disabled={savingSession || totalShots === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-medium text-[#111827] transition-colors hover:bg-[#F8FAFC] disabled:opacity-50"
+            >
+              <BookmarkCheck className="h-3.5 w-3.5 text-[#6366F1]" />
+              {savingSession ? 'Saving...' : 'Save Session'}
             </button>
 
             <button
@@ -264,6 +368,29 @@ export const RangeWorkspace: React.FC = () => {
             </div>
           )}
         </div>
+
+        {/* Saved Account Range History */}
+        {savedSessions.length > 0 && (
+          <div className="border-t border-[#E5E7EB] p-4">
+            <h3 className="text-xs font-semibold text-[#111827]">Saved Sessions</h3>
+            <div className="mt-2 divide-y divide-[#F1F5F9]">
+              {savedSessions.slice(0, 6).map((sess) => (
+                <div
+                  key={sess.id}
+                  className="flex items-center justify-between py-1.5 text-xs tabular-nums"
+                >
+                  <span className="text-[#64748B]">
+                    {sess.distanceM}m · {sess.totalShots} shots
+                  </span>
+                  <span className="font-mono text-[#111827]">{sess.accuracyPct}%</span>
+                  <span className="font-mono font-semibold text-[#4F46E5]">
+                    {sess.totalScore} pts
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </aside>
     </div>
   );

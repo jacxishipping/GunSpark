@@ -129,7 +129,7 @@ export const BuildsPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#111827]">My Builds</h1>
           <p className="mt-1 text-sm text-[#64748B]">
-            Saved local configurations · Select any two builds to compare specifications side by side.
+            Saved configurations · Sign in with Google to sync across sessions, or select any two builds to compare specifications side by side.
           </p>
         </div>
 
@@ -386,7 +386,7 @@ export const BuildsPage: React.FC = () => {
             </Dialog.Title>
             <Dialog.Description className="mt-2 text-xs leading-relaxed text-[#64748B]">
               Are you sure you want to permanently remove{' '}
-              <strong className="text-[#111827]">{deleteTarget?.name}</strong> from local storage?
+              <strong className="text-[#111827]">{deleteTarget?.name}</strong> from your saved builds?
             </Dialog.Description>
             <div className="mt-5 flex justify-end gap-2">
               <Dialog.Close asChild>

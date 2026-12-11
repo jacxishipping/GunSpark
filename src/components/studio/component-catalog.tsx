@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { Check, GripVertical, Search, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, GripVertical, Search, Sparkles, X } from 'lucide-react';
 import { CATALOG_COMPONENTS } from '../../lib/catalog/components';
 import { PLATFORM_LIST } from '../../lib/catalog/platforms';
 import { studioAudio } from '../../lib/simulation/audio';
@@ -10,6 +10,7 @@ import { useViewportStore, type CatalogSortOption } from '../../stores/viewport-
 import { ALL_SLOTS, SLOT_LABELS, type SlotCategory } from '../../types/component';
 import type { PlatformId } from '../../types/platform';
 import { ComponentThumbnail } from './component-thumbnail';
+import { SmartSearchDialog } from './smart-search-dialog';
 
 interface ComponentCatalogProps {
   onSelectDone?: () => void;
@@ -36,6 +37,8 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
   const audioEnabled = usePreferencesStore((s) => s.audioEnabled);
   const audioVolume = usePreferencesStore((s) => s.audioVolume);
   const pushToast = usePreferencesStore((s) => s.pushToast);
+
+  const [smartSearchOpen, setSmartSearchOpen] = useState(false);
 
   const filteredComponents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -121,26 +124,37 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
 
       {/* Search & Sort */}
       <div className="space-y-2.5 border-b border-[#E5E7EB] px-4 py-3">
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search components, materials..."
-            aria-label="Search component catalog"
-            className="w-full rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] py-1.5 pr-7 pl-8 text-xs text-[#111827] placeholder-[#94A3B8] transition-colors focus:border-[#6366F1] focus:bg-white focus:outline-none"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[#94A3B8] hover:text-[#111827]"
-              aria-label="Clear search"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search components..."
+              aria-label="Search component catalog"
+              className="w-full rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] py-1.5 pr-7 pl-8 text-xs text-[#111827] placeholder-[#94A3B8] transition-colors focus:border-[#6366F1] focus:bg-white focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[#94A3B8] hover:text-[#111827]"
+                aria-label="Clear search"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSmartSearchOpen(true)}
+            title="Smart semantic & multimodal search"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF] px-2.5 py-1.5 text-[11px] font-medium text-[#4F46E5] whitespace-nowrap transition-colors hover:bg-[#E0E7FF]"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Smart Match
+          </button>
         </div>
 
         {/* Category Filter Strip */}
@@ -301,6 +315,7 @@ export const ComponentCatalog: React.FC<ComponentCatalogProps> = ({ onSelectDone
           })
         )}
       </div>
+      <SmartSearchDialog open={smartSearchOpen} onOpenChange={setSmartSearchOpen} />
     </aside>
   );
 };

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Menu, Save, X } from 'lucide-react';
+import { LogIn, LogOut, Menu, Save, X } from 'lucide-react';
 import { PLATFORMS } from '../../lib/catalog/platforms';
+import { useAuthStore } from '../../stores/auth-store';
 import { useCustomizationStore } from '../../stores/customization-store';
 import { SaveBuildDialog } from '../ui/save-build-dialog';
 
@@ -16,6 +17,10 @@ export const AppHeader: React.FC = () => {
   const location = useLocation();
   const platformId = useCustomizationStore((s) => s.platformId);
   const platform = PLATFORMS[platformId];
+  const user = useAuthStore((s) => s.user);
+  const signingIn = useAuthStore((s) => s.signingIn);
+  const signIn = useAuthStore((s) => s.signIn);
+  const signOut = useAuthStore((s) => s.signOut);
   const [saveOpen, setSaveOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -73,11 +78,36 @@ export const AppHeader: React.FC = () => {
           })}
         </nav>
 
-        {/* Zone 3: Active Platform Indicator + Primary Action */}
-        <div className="flex shrink-0 items-center gap-4">
+        {/* Zone 3: Active Platform Indicator + Account + Primary Action */}
+        <div className="flex shrink-0 items-center gap-3">
           <span className="hidden text-xs font-medium text-[#64748B] whitespace-nowrap xl:inline">
             {platform.code} · {platform.familyLabel}
           </span>
+
+          {user ? (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              title={`Signed in as ${user.email || user.displayName || 'User'} — click to sign out`}
+              className="hidden shrink-0 items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-medium text-[#111827] whitespace-nowrap transition-colors hover:bg-[#F8FAFC] sm:inline-flex"
+            >
+              <span className="max-w-[110px] truncate">
+                {user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'Account'}
+              </span>
+              <LogOut className="h-3.5 w-3.5 text-[#64748B]" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void signIn()}
+              disabled={signingIn}
+              className="hidden shrink-0 items-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-medium text-[#111827] whitespace-nowrap transition-colors hover:bg-[#F8FAFC] disabled:opacity-60 sm:inline-flex"
+            >
+              <LogIn className="h-3.5 w-3.5 text-[#64748B]" />
+              {signingIn ? 'Signing in...' : 'Sign In'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setSaveOpen(true)}
@@ -123,9 +153,32 @@ export const AppHeader: React.FC = () => {
               );
             })}
           </div>
-          <p className="mt-2 border-t border-[#E5E7EB] pt-2 text-xs text-[#64748B]">
-            Active platform: {platform.name}
-          </p>
+          <div className="mt-2 flex items-center justify-between border-t border-[#E5E7EB] pt-2.5 text-xs text-[#64748B]">
+            <span>Active platform: {platform.name}</span>
+            {user ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  void signOut();
+                }}
+                className="font-medium text-[#111827] underline"
+              >
+                Sign Out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  void signIn();
+                }}
+                className="font-medium text-[#4F46E5] underline"
+              >
+                Sign In
+              </button>
+            )}
+          </div>
         </div>
       )}
 
