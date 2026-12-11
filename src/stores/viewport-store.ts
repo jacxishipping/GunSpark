@@ -13,6 +13,7 @@ interface ViewportState {
   inspectedComponentId: string | null;
   focusSlotNonce: number;
   zenMode: boolean;
+  showCadCallouts: boolean;
 
   // Catalog filter state
   searchQuery: string;
@@ -27,6 +28,7 @@ interface ViewportState {
   setHoveredSlot: (slot: SlotCategory | null) => void;
   focusSlotInViewport: (slot: SlotCategory) => void;
   toggleZenMode: () => void;
+  toggleCadCallouts: () => void;
   setSearchQuery: (q: string) => void;
   setActiveCategoryFilter: (cat: SlotCategory | 'ALL') => void;
   setSortBy: (sort: CatalogSortOption) => void;
@@ -41,6 +43,7 @@ export const useViewportStore = create<ViewportState>((set) => ({
   inspectedComponentId: null,
   focusSlotNonce: 0,
   zenMode: false,
+  showCadCallouts: false,
 
   searchQuery: '',
   activeCategoryFilter: 'ALL',
@@ -76,6 +79,7 @@ export const useViewportStore = create<ViewportState>((set) => ({
     })),
 
   toggleZenMode: () => set((s) => ({ zenMode: !s.zenMode })),
+  toggleCadCallouts: () => set((s) => ({ showCadCallouts: !s.showCadCallouts })),
 
   setSearchQuery: (searchQuery) => set({ searchQuery }),
   setActiveCategoryFilter: (activeCategoryFilter) => set({ activeCategoryFilter }),

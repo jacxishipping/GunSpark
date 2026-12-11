@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, EyeOff, RotateCcw } from 'lucide-react';
+import { Eye, EyeOff, RotateCcw, Ruler } from 'lucide-react';
 import { PRESET_LIST } from '../../lib/catalog/presets';
 import { studioAudio } from '../../lib/simulation/audio';
 import { useCustomizationStore } from '../../stores/customization-store';
@@ -28,10 +28,12 @@ export const ViewportToolbar: React.FC = () => {
   const cameraPreset = useViewportStore((s) => s.cameraPreset);
   const visualMode = useViewportStore((s) => s.visualMode);
   const zenMode = useViewportStore((s) => s.zenMode);
+  const showCadCallouts = useViewportStore((s) => s.showCadCallouts);
   const setCameraPreset = useViewportStore((s) => s.setCameraPreset);
   const resetCamera = useViewportStore((s) => s.resetCamera);
   const setVisualMode = useViewportStore((s) => s.setVisualMode);
   const toggleZenMode = useViewportStore((s) => s.toggleZenMode);
+  const toggleCadCallouts = useViewportStore((s) => s.toggleCadCallouts);
 
   const activePresetId = useCustomizationStore((s) => s.activePresetId);
   const applyPreset = useCustomizationStore((s) => s.applyPreset);
@@ -50,6 +52,36 @@ export const ViewportToolbar: React.FC = () => {
         description: chosen.description,
         tone: 'info',
       });
+    }
+  };
+
+  const handleVisualModeSelect = (requestedMode: VisualMode) => {
+    // Clicking active X-Ray or Exploded toggles it cleanly back to Classic
+    const nextMode: VisualMode =
+      visualMode === requestedMode && (requestedMode === 'xray' || requestedMode === 'exploded')
+        ? 'classic'
+        : requestedMode;
+
+    if (nextMode === visualMode) return;
+
+    const prevMode = visualMode;
+    setVisualMode(nextMode);
+
+    if (nextMode === 'exploded') {
+      studioAudio.playExplodedToggle(audioEnabled, audioVolume, true);
+    } else if (prevMode === 'exploded') {
+      studioAudio.playExplodedToggle(audioEnabled, audioVolume, false);
+      if (nextMode === 'xray') {
+        window.setTimeout(() => {
+          studioAudio.playXRayToggle(audioEnabled, audioVolume, true);
+        }, 170);
+      }
+    } else if (nextMode === 'xray') {
+      studioAudio.playXRayToggle(audioEnabled, audioVolume, true);
+    } else if (prevMode === 'xray') {
+      studioAudio.playXRayToggle(audioEnabled, audioVolume, false);
+    } else {
+      studioAudio.playEquipClick(audioEnabled, audioVolume);
     }
   };
 
@@ -94,7 +126,7 @@ export const ViewportToolbar: React.FC = () => {
               <button
                 key={mode.id}
                 type="button"
-                onClick={() => setVisualMode(mode.id)}
+                onClick={() => handleVisualModeSelect(mode.id)}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                   active
                     ? 'bg-[#111827] text-white'
@@ -126,6 +158,20 @@ export const ViewportToolbar: React.FC = () => {
             </option>
           ))}
         </select>
+
+        <button
+          type="button"
+          onClick={toggleCadCallouts}
+          title={showCadCallouts ? 'Hide CAD dimensions & callouts' : 'Show CAD dimensions & callouts'}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium shadow-xs transition-colors ${
+            showCadCallouts
+              ? 'border-[#6366F1] bg-[#EEF2FF] text-[#4F46E5]'
+              : 'border-[#E5E7EB] bg-white text-[#64748B] hover:text-[#111827]'
+          }`}
+        >
+          <Ruler className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">CAD</span>
+        </button>
 
         <button
           type="button"

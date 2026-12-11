@@ -1,5 +1,5 @@
 import React from 'react';
-import { FINISHES } from '../../lib/catalog/finishes';
+import { getFinishById } from '../../lib/catalog/finishes';
 import type { SavedBuild } from '../../types/build';
 import type { SlotCategory } from '../../types/component';
 
@@ -10,7 +10,7 @@ interface BuildSilhouettePreviewProps {
 export const BuildSilhouettePreview: React.FC<BuildSilhouettePreviewProps> = ({ build }) => {
   const getColor = (slot: SlotCategory) => {
     const fin = build.slotFinishes[slot] ?? build.globalFinish;
-    return FINISHES[fin].swatchHex;
+    return getFinishById(fin).swatchHex;
   };
 
   const isRimfire = build.platformId === 'rimfire';

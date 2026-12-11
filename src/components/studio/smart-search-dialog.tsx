@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { COMPONENT_BY_ID } from '../../lib/catalog/components';
-import { FINISHES } from '../../lib/catalog/finishes';
+import { getFinishById } from '../../lib/catalog/finishes';
 import { PLATFORMS } from '../../lib/catalog/platforms';
 import { studioAudio } from '../../lib/simulation/audio';
 import { useCatalogStore } from '../../stores/catalog-store';
@@ -233,8 +233,7 @@ export const SmartSearchDialog: React.FC<SmartSearchDialogProps> = ({ open, onOp
     }
 
     if (match.kind === 'finish') {
-      const fin = FINISHES[match.id as FinishId];
-      if (!fin) return;
+      const fin = getFinishById(match.id as FinishId);
       setGlobalFinish(fin.id);
       studioAudio.playEquipClick(audioEnabled, audioVolume);
       pushToast({

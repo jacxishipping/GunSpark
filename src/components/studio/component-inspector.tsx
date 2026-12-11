@@ -4,23 +4,32 @@ import {
   Crosshair,
   Download,
   Eye,
+  FileText,
+  Palette,
+  ReceiptText,
   RotateCcw,
   Save,
+  Share2,
   Trash2,
 } from 'lucide-react';
 import { COMPONENT_BY_ID } from '../../lib/catalog/components';
-import { FINISH_LIST, FINISHES } from '../../lib/catalog/finishes';
+import { FINISH_LIST, getFinishById } from '../../lib/catalog/finishes';
 import { PLATFORMS } from '../../lib/catalog/platforms';
 import { studioAudio } from '../../lib/simulation/audio';
 import { calculateBuildStatistics } from '../../lib/statistics/calculate-stats';
 import { formatCurrency, formatWeight } from '../../lib/utils/cn';
 import { useCustomizationStore } from '../../stores/customization-store';
+import { useFinishStore } from '../../stores/finish-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
 import { useViewportStore } from '../../stores/viewport-store';
 import { ALL_SLOTS, SLOT_LABELS } from '../../types/component';
 import type { FinishId } from '../../types/platform';
 import { SaveBuildDialog } from '../ui/save-build-dialog';
 import { ComponentThumbnail } from './component-thumbnail';
+import { CustomFinishDialog } from './custom-finish-dialog';
+import { QuoteBomDialog } from './quote-bom-dialog';
+import { ShareBuildDialog } from './share-build-dialog';
+import { SpecSheetDialog } from './spec-sheet-dialog';
 
 export const ComponentInspector: React.FC = () => {
   const platformId = useCustomizationStore((s) => s.platformId);
@@ -46,7 +55,18 @@ export const ComponentInspector: React.FC = () => {
   const audioVolume = usePreferencesStore((s) => s.audioVolume);
   const pushToast = usePreferencesStore((s) => s.pushToast);
 
+  const customFinishes = useFinishStore((s) => s.customFinishes);
+
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [customFinishOpen, setCustomFinishOpen] = useState(false);
+  const [specSheetOpen, setSpecSheetOpen] = useState(false);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [quoteDialogOpen, setQuoteDialogOpen] = useState(false);
+
+  const allFinishes = useMemo(
+    () => [...FINISH_LIST, ...customFinishes],
+    [customFinishes]
+  );
 
   const stats = useMemo(
     () =>
@@ -56,7 +76,7 @@ export const ComponentInspector: React.FC = () => {
         equipped,
         slotFinishes,
       }),
-    [platformId, globalFinish, equipped, slotFinishes]
+    [platformId, globalFinish, equipped, slotFinishes, customFinishes]
   );
 
   // Determine active inspected component: either explicitly clicked catalog item, or equipped item in selectedSlot
@@ -74,7 +94,7 @@ export const ComponentInspector: React.FC = () => {
   );
   const effectiveFinishId: FinishId =
     slotFinishes[activeSlot] ?? globalFinish ?? inspectedComp?.defaultFinish ?? 'black-nitride';
-  const effectiveFinish = FINISHES[effectiveFinishId];
+  const effectiveFinish = getFinishById(effectiveFinishId);
 
   const handleExportJson = () => {
     const payload = {
@@ -177,14 +197,25 @@ export const ComponentInspector: React.FC = () => {
 
               {/* Per-component Finish Selector */}
               <div className="mt-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-[#111827]">Component Finish</span>
-                  <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
-                    {effectiveFinish.priceDelta > 0 ? `+$${effectiveFinish.priceDelta}` : 'Base'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+                      {effectiveFinish.priceDelta > 0 ? `+$${effectiveFinish.priceDelta}` : 'Base'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCustomFinishOpen(true)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[#6366F1] transition-colors hover:bg-[#EEF2FF]"
+                      title="Create or manage custom PBR coatings"
+                    >
+                      <Palette className="h-3 w-3" />
+                      Custom
+                    </button>
+                  </div>
                 </div>
                 <div className="mt-2 grid grid-cols-5 gap-1.5">
-                  {FINISH_LIST.map((fin) => {
+                  {allFinishes.map((fin) => {
                     const active = effectiveFinishId === fin.id;
                     return (
                       <button
@@ -215,7 +246,7 @@ export const ComponentInspector: React.FC = () => {
                             />
                           )}
                         </span>
-                        <span className="mt-1 truncate text-[9px] font-medium text-[#64748B]">
+                        <span className="mt-1 w-full truncate text-center text-[9px] font-medium text-[#64748B]">
                           {fin.shortName.split(' ')[0]}
                         </span>
                       </button>
@@ -299,8 +330,8 @@ export const ComponentInspector: React.FC = () => {
               Reset All
             </button>
           </div>
-          <div className="mt-2 flex items-center gap-1.5">
-            {FINISH_LIST.map((fin) => {
+          <div className="mt-2 grid grid-cols-5 gap-1.5">
+            {allFinishes.map((fin) => {
               const isGlobal = globalFinish === fin.id && Object.keys(slotFinishes).length === 0;
               return (
                 <button
@@ -311,7 +342,7 @@ export const ComponentInspector: React.FC = () => {
                     studioAudio.playEquipClick(audioEnabled, audioVolume);
                   }}
                   title={`Apply ${fin.name} globally`}
-                  className={`flex h-7 flex-1 items-center justify-center rounded-lg border transition-colors ${
+                  className={`flex h-7 items-center justify-center rounded-lg border transition-colors ${
                     isGlobal ? 'border-[#6366F1] ring-1 ring-[#6366F1]' : 'border-[#E5E7EB]'
                   }`}
                   style={{ background: fin.swatchGradient ?? fin.swatchHex }}
@@ -408,9 +439,37 @@ export const ComponentInspector: React.FC = () => {
               type="button"
               onClick={handleExportJson}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-medium text-[#111827] transition-colors hover:bg-[#F8FAFC]"
+              title="Download JSON configuration"
             >
               <Download className="h-3.5 w-3.5" />
-              Export
+              JSON
+            </button>
+          </div>
+
+          <div className="mt-2 grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSpecSheetOpen(true)}
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-2 py-1.5 text-[11px] font-medium text-[#111827] transition-colors hover:bg-[#F1F5F9]"
+            >
+              <FileText className="h-3 w-3 text-[#6366F1]" />
+              Spec Sheet
+            </button>
+            <button
+              type="button"
+              onClick={() => setShareDialogOpen(true)}
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-2 py-1.5 text-[11px] font-medium text-[#111827] transition-colors hover:bg-[#F1F5F9]"
+            >
+              <Share2 className="h-3 w-3 text-[#6366F1]" />
+              Share Link
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuoteDialogOpen(true)}
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-2 py-1.5 text-[11px] font-medium text-[#111827] transition-colors hover:bg-[#F1F5F9]"
+            >
+              <ReceiptText className="h-3 w-3 text-[#6366F1]" />
+              Quote / BOM
             </button>
           </div>
         </div>
@@ -422,7 +481,7 @@ export const ComponentInspector: React.FC = () => {
             {ALL_SLOTS.map((slot) => {
               const compId = equipped[slot];
               const comp = compId ? COMPONENT_BY_ID[compId] : null;
-              const fin = FINISHES[slotFinishes[slot] ?? globalFinish];
+              const fin = getFinishById(slotFinishes[slot] ?? globalFinish);
               return (
                 <button
                   key={slot}
@@ -453,6 +512,14 @@ export const ComponentInspector: React.FC = () => {
       </aside>
 
       <SaveBuildDialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen} />
+      <CustomFinishDialog
+        open={customFinishOpen}
+        onOpenChange={setCustomFinishOpen}
+        activeSlot={activeSlot}
+      />
+      <SpecSheetDialog open={specSheetOpen} onOpenChange={setSpecSheetOpen} />
+      <ShareBuildDialog open={shareDialogOpen} onOpenChange={setShareDialogOpen} />
+      <QuoteBomDialog open={quoteDialogOpen} onOpenChange={setQuoteDialogOpen} />
     </>
   );
 };

@@ -2,7 +2,7 @@ import type { BuildStatistics } from '../../types/build';
 import { ALL_SLOTS, type SlotCategory } from '../../types/component';
 import type { FinishId, PlatformId } from '../../types/platform';
 import { COMPONENT_BY_ID } from '../catalog/components';
-import { FINISHES } from '../catalog/finishes';
+import { getFinishById } from '../catalog/finishes';
 import { PLATFORMS } from '../catalog/platforms';
 
 export interface BuildConfigurationInput {
@@ -31,7 +31,7 @@ export function calculateBuildStatistics(config: BuildConfigurationInput): Build
     equippedCount += 1;
     const effectiveFinish: FinishId =
       config.slotFinishes[slot] ?? config.globalFinish ?? component.defaultFinish;
-    const finishDef = FINISHES[effectiveFinish];
+    const finishDef = getFinishById(effectiveFinish);
 
     totalMsrp += component.price + (finishDef?.priceDelta ?? 0);
     totalWeightOz += component.weightOz;
@@ -48,11 +48,11 @@ export function calculateBuildStatistics(config: BuildConfigurationInput): Build
 
   // Summarize dominant finishes
   const sortedFinishes = [...finishCounts.entries()].sort((a, b) => b[1] - a[1]);
-  let finishSummary = FINISHES[config.globalFinish].shortName;
+  let finishSummary = getFinishById(config.globalFinish).shortName;
   if (sortedFinishes.length === 1) {
-    finishSummary = FINISHES[sortedFinishes[0][0]].name;
+    finishSummary = getFinishById(sortedFinishes[0][0]).name;
   } else if (sortedFinishes.length >= 2) {
-    finishSummary = `${FINISHES[sortedFinishes[0][0]].shortName} / ${FINISHES[sortedFinishes[1][0]].shortName}`;
+    finishSummary = `${getFinishById(sortedFinishes[0][0]).shortName} / ${getFinishById(sortedFinishes[1][0]).shortName}`;
   }
 
   return {

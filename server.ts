@@ -1,27 +1,37 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
 import {
+  createQuoteRequestRecord,
   createRangeSession,
+  createSharedBuildRecord,
   deleteUserBuild,
   deleteUserCustomComponent,
+  deleteUserCustomFinish,
   getOrCreateUser,
+  getSharedBuildBySlug,
   listUserBuilds,
   listUserCustomComponents,
+  listUserCustomFinishes,
+  listUserQuoteRequests,
   listUserRangeSessions,
   renameUserBuild,
   upsertUserBuild,
   upsertUserCustomComponents,
+  upsertUserCustomFinish,
 } from './src/db/queries.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { runSmartSearch } from './src/server/smart-search.ts';
 import { customComponentSchema } from './src/lib/catalog/import-catalog.ts';
 import { savedBuildSchema, sanitizeBuildCompatibility } from './src/lib/validation/build-schema.ts';
 import type { SavedBuild } from './src/types/build.ts';
-import type { CatalogComponent } from './src/types/component.ts';
+import type { CatalogComponent, SlotCategory } from './src/types/component.ts';
+import type { FinishDefinition, FinishId, PlatformId } from './src/types/platform.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -65,6 +75,78 @@ const smartSearchRequestSchema = z.object({
 const catalogImportRequestSchema = z.object({
   components: z.array(customComponentSchema).min(1).max(100),
 });
+
+const customFinishSchema = z.object({
+  id: z.string().regex(/^custom-[a-zA-Z0-9_-]{2,64}$/),
+  name: z.string().trim().min(2).max(50),
+  shortName: z.string().trim().min(1).max(20),
+  description: z.string().trim().min(2).max(180),
+  swatchHex: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+  colorHex: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  metalness: z.number().min(0).max(1),
+  roughness: z.number().min(0.04).max(1),
+  clearcoat: z.number().min(0).max(1),
+  clearcoatRoughness: z.number().min(0.04).max(1),
+  anisotropy: z.number().min(0).max(1),
+  iridescence: z.number().min(0).max(1),
+  iridescenceIOR: z.number().min(1).max(2.33),
+  envMapIntensity: z.number().min(0.4).max(2.5),
+  priceDelta: z.number().int().min(0).max(5000),
+});
+
+const shareCreateSchema = z.object({
+  title: z.string().trim().min(1).max(90),
+  notes: z.string().trim().max(280).optional(),
+  platformId: z.enum(['compact', 'fullsize', 'micro', 'rimfire']),
+  globalFinish: z.string().min(2).max(80),
+  equipped: z.record(z.string(), z.string().nullable()),
+  slotFinishes: z.record(z.string(), z.string()).default({}),
+  customFinishDefs: z.array(customFinishSchema).max(10).default([]),
+  totalMsrp: z.number().finite().min(0).max(500000),
+  totalWeightOz: z.number().finite().min(0).max(500),
+});
+
+const quoteCreateSchema = z.object({
+  customerName: z.string().trim().min(2).max(80),
+  customerEmail: z.string().trim().email().max(120),
+  companyName: z.string().trim().max(90).optional(),
+  buildName: z.string().trim().min(1).max(90),
+  platformId: z.enum(['compact', 'fullsize', 'micro', 'rimfire']),
+  quantity: z.number().int().min(1).max(500),
+  unitMsrp: z.number().finite().min(0).max(500000),
+  estimatedTotal: z.number().finite().min(0).max(250_000_000),
+  bom: z
+    .array(
+      z.object({
+        slot: z.string().min(1).max(24),
+        sku: z.string().min(1).max(40),
+        name: z.string().min(1).max(90),
+        finishName: z.string().min(1).max(60),
+        unitPrice: z.number().finite().min(0).max(50000),
+        finishDelta: z.number().finite().min(0).max(5000),
+        lineTotal: z.number().finite().min(0).max(55000),
+      })
+    )
+    .min(1)
+    .max(20),
+  notes: z.string().trim().max(500).optional(),
+});
+
+async function resolveOptionalUser(req: express.Request): Promise<{ id: number; displayName: string | null } | null> {
+  const header = req.headers.authorization;
+  if (!header?.startsWith('Bearer ')) return null;
+  try {
+    const decoded = await adminAuth.verifyIdToken(header.slice(7));
+    const user = await getOrCreateUser(
+      decoded.uid,
+      decoded.email ?? '',
+      (decoded.name as string | undefined) ?? null
+    );
+    return { id: user.id, displayName: user.displayName ?? decoded.email ?? null };
+  } catch {
+    return null;
+  }
+}
 
 const renameBuildSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -314,7 +396,175 @@ async function startServer() {
   });
 
   // =========================================================================
-  // 5. Vite Dev Middleware / Production Static Assets
+  // 5. Cloud SQL Custom PBR Finishes API (Firebase Auth Protected)
+  // =========================================================================
+  app.get('/api/finishes', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const finishes = await listUserCustomFinishes(req.user!.uid);
+      res.json({ finishes });
+    } catch (error: unknown) {
+      console.error('GET /api/finishes failed:', error);
+      res.status(500).json({ error: 'Failed to load custom finishes.' });
+    }
+  });
+
+  app.post('/api/finishes', requireAuth, async (req: AuthRequest, res) => {
+    const parsed = customFinishSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid finish specification.', details: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const saved = await upsertUserCustomFinish(user.id, {
+        ...parsed.data,
+        id: parsed.data.id as FinishId,
+        swatchHex: parsed.data.colorHex,
+        isCustom: true,
+      });
+      res.status(200).json({ finish: saved });
+    } catch (error: unknown) {
+      console.error('POST /api/finishes failed:', error);
+      const message = error instanceof Error ? error.message : 'Failed to save custom finish.';
+      res.status(message.includes('permission') ? 403 : 500).json({ error: message });
+    }
+  });
+
+  app.delete('/api/finishes/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const ok = await deleteUserCustomFinish(user.id, String(req.params['id'] || ''));
+      if (!ok) {
+        res.status(404).json({ error: 'Custom finish not found.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      console.error('DELETE /api/finishes/:id failed:', error);
+      res.status(500).json({ error: 'Failed to delete custom finish.' });
+    }
+  });
+
+  // =========================================================================
+  // 6. Shareable Build Links API (PostgreSQL-backed read-only snapshots)
+  // =========================================================================
+  app.post('/api/shares', async (req, res) => {
+    const parsed = shareCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid build snapshot for sharing.' });
+      return;
+    }
+    try {
+      const optionalUser = await resolveOptionalUser(req);
+      const slug = crypto.randomBytes(9).toString('base64url');
+      const created = await createSharedBuildRecord({
+        slug,
+        userId: optionalUser?.id ?? null,
+        creatorName: optionalUser?.displayName ?? null,
+        title: parsed.data.title,
+        notes: parsed.data.notes,
+        platformId: parsed.data.platformId as PlatformId,
+        globalFinish: parsed.data.globalFinish as FinishId,
+        equipped: parsed.data.equipped as Record<SlotCategory, string | null>,
+        slotFinishes: parsed.data.slotFinishes as Partial<Record<SlotCategory, FinishId>>,
+        customFinishDefs: parsed.data.customFinishDefs.map((f) => ({
+          ...f,
+          id: f.id as FinishId,
+          swatchHex: f.colorHex,
+          isCustom: true,
+        })) as FinishDefinition[],
+        totalMsrp: parsed.data.totalMsrp,
+        totalWeightOz: parsed.data.totalWeightOz,
+      });
+      res.status(201).json({ share: created });
+    } catch (error: unknown) {
+      console.error('POST /api/shares failed:', error);
+      res.status(500).json({ error: 'Failed to generate shareable link.' });
+    }
+  });
+
+  app.get('/api/shares/:slug', async (req, res) => {
+    const slug = String(req.params['slug'] || '');
+    if (!/^[A-Za-z0-9_-]{8,32}$/.test(slug)) {
+      res.status(400).json({ error: 'Invalid share link identifier.' });
+      return;
+    }
+    try {
+      const share = await getSharedBuildBySlug(slug);
+      if (!share) {
+        res.status(404).json({ error: 'Shared build not found.' });
+        return;
+      }
+      res.json({ share });
+    } catch (error: unknown) {
+      console.error('GET /api/shares/:slug failed:', error);
+      res.status(500).json({ error: 'Failed to load shared build.' });
+    }
+  });
+
+  // =========================================================================
+  // 7. Quote & Bill of Materials (BOM) Requests API
+  // =========================================================================
+  app.get('/api/quotes', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      const quotes = await listUserQuoteRequests(req.user!.uid);
+      res.json({ quotes });
+    } catch (error: unknown) {
+      console.error('GET /api/quotes failed:', error);
+      res.status(500).json({ error: 'Failed to load quote history.' });
+    }
+  });
+
+  app.post('/api/quotes', async (req, res) => {
+    const parsed = quoteCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please complete all required quote fields accurately.' });
+      return;
+    }
+    try {
+      const optionalUser = await resolveOptionalUser(req);
+      const referenceCode = `TPQ-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const quote = await createQuoteRequestRecord({
+        referenceCode,
+        userId: optionalUser?.id ?? null,
+        customerName: parsed.data.customerName,
+        customerEmail: parsed.data.customerEmail,
+        companyName: parsed.data.companyName,
+        buildName: parsed.data.buildName,
+        platformId: parsed.data.platformId,
+        quantity: parsed.data.quantity,
+        unitMsrp: parsed.data.unitMsrp,
+        estimatedTotal: parsed.data.estimatedTotal,
+        bom: parsed.data.bom,
+        notes: parsed.data.notes,
+      });
+      res.status(201).json({ quote });
+    } catch (error: unknown) {
+      console.error('POST /api/quotes failed:', error);
+      res.status(500).json({ error: 'Failed to submit quote request.' });
+    }
+  });
+
+  // =========================================================================
+  // 8. Vite Dev Middleware / Production Static Assets
   // =========================================================================
   const isProd = process.env['NODE_ENV'] === 'production';
   if (!isProd) {

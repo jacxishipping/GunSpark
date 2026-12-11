@@ -76,10 +76,85 @@ export const customComponents = pgTable('custom_components', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const customFinishes = pgTable('custom_finishes', {
+  id: text('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  name: text('name').notNull(),
+  shortName: text('short_name').notNull(),
+  description: text('description').notNull(),
+  colorHex: text('color_hex').notNull(),
+  metalness: real('metalness').notNull(),
+  roughness: real('roughness').notNull(),
+  clearcoat: real('clearcoat').notNull(),
+  clearcoatRoughness: real('clearcoat_roughness').notNull(),
+  anisotropy: real('anisotropy').notNull(),
+  iridescence: real('iridescence').notNull(),
+  iridescenceIOR: real('iridescence_ior').notNull(),
+  envMapIntensity: real('env_map_intensity').notNull(),
+  priceDelta: integer('price_delta').default(25).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const sharedBuilds = pgTable('shared_builds', {
+  slug: text('slug').primaryKey(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  creatorName: text('creator_name'),
+  title: text('title').notNull(),
+  notes: text('notes'),
+  platformId: text('platform_id').notNull(),
+  globalFinish: text('global_finish').notNull(),
+  equippedJson: jsonb('equipped_json').$type<Record<string, string | null>>().notNull(),
+  slotFinishesJson: jsonb('slot_finishes_json').$type<Record<string, string>>().notNull(),
+  customFinishDefsJson: jsonb('custom_finish_defs_json')
+    .$type<Array<Record<string, unknown>>>()
+    .default([])
+    .notNull(),
+  totalMsrp: integer('total_msrp').default(0).notNull(),
+  totalWeightOz: real('total_weight_oz').default(0).notNull(),
+  views: integer('views').default(0).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const quoteRequests = pgTable('quote_requests', {
+  id: serial('id').primaryKey(),
+  referenceCode: text('reference_code').notNull().unique(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  customerName: text('customer_name').notNull(),
+  customerEmail: text('customer_email').notNull(),
+  companyName: text('company_name'),
+  buildName: text('build_name').notNull(),
+  platformId: text('platform_id').notNull(),
+  quantity: integer('quantity').default(1).notNull(),
+  unitMsrp: integer('unit_msrp').notNull(),
+  estimatedTotal: integer('estimated_total').notNull(),
+  bomJson: jsonb('bom_json')
+    .$type<
+      Array<{
+        slot: string;
+        sku: string;
+        name: string;
+        finishName: string;
+        unitPrice: number;
+        finishDelta: number;
+        lineTotal: number;
+      }>
+    >()
+    .notNull(),
+  notes: text('notes'),
+  status: text('status').default('Submitted').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   savedBuilds: many(savedBuilds),
   rangeSessions: many(rangeSessions),
   customComponents: many(customComponents),
+  customFinishes: many(customFinishes),
+  sharedBuilds: many(sharedBuilds),
+  quoteRequests: many(quoteRequests),
 }));
 
 export const savedBuildsRelations = relations(savedBuilds, ({ one }) => ({
@@ -99,6 +174,27 @@ export const rangeSessionsRelations = relations(rangeSessions, ({ one }) => ({
 export const customComponentsRelations = relations(customComponents, ({ one }) => ({
   owner: one(users, {
     fields: [customComponents.userId],
+    references: [users.id],
+  }),
+}));
+
+export const customFinishesRelations = relations(customFinishes, ({ one }) => ({
+  owner: one(users, {
+    fields: [customFinishes.userId],
+    references: [users.id],
+  }),
+}));
+
+export const sharedBuildsRelations = relations(sharedBuilds, ({ one }) => ({
+  owner: one(users, {
+    fields: [sharedBuilds.userId],
+    references: [users.id],
+  }),
+}));
+
+export const quoteRequestsRelations = relations(quoteRequests, ({ one }) => ({
+  owner: one(users, {
+    fields: [quoteRequests.userId],
     references: [users.id],
   }),
 }));

@@ -5,6 +5,7 @@ import { CatalogManagerPage } from './components/catalog/catalog-manager-page';
 import { AppHeader } from './components/layout/app-header';
 import { RangeWorkspace } from './components/range/range-workspace';
 import { SettingsPage } from './components/settings/settings-page';
+import { SharedBuildPage } from './components/share/shared-build-page';
 import { StudioWorkspace } from './components/studio/studio-workspace';
 import { ToastHost } from './components/ui/toast-host';
 import { useAuthStore } from './stores/auth-store';
@@ -66,6 +67,7 @@ export default function App() {
               <Route path="/range" element={<RangeWorkspace />} />
               <Route path="/builds" element={<BuildsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/share/:slug" element={<SharedBuildPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </div>

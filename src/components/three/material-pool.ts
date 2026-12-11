@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FINISHES } from '../../lib/catalog/finishes';
+import { getFinishById } from '../../lib/catalog/finishes';
 import { ALL_SLOTS, type SlotCategory } from '../../types/component';
 import type { FinishId } from '../../types/platform';
 import type { VisualMode } from '../../types/simulation';
@@ -113,7 +113,7 @@ export class StudioMaterialPool {
     for (const slot of ALL_SLOTS) {
       const set = this.slotMaterials.get(slot)!;
       const finishId = slotFinishes[slot] ?? globalFinish;
-      const finish = FINISHES[finishId];
+      const finish = getFinishById(finishId);
       const isSelected = selectedSlot === slot;
       const isHovered = hoveredSlot === slot;
       const isPreview = previewSlot === slot;

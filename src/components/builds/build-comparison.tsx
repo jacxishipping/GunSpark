@@ -1,7 +1,7 @@
 import React from 'react';
 import { ArrowRight, X } from 'lucide-react';
 import { COMPONENT_BY_ID } from '../../lib/catalog/components';
-import { FINISHES } from '../../lib/catalog/finishes';
+import { getFinishById } from '../../lib/catalog/finishes';
 import { PLATFORMS } from '../../lib/catalog/platforms';
 import { calculateBuildStatistics } from '../../lib/statistics/calculate-stats';
 import { formatCurrency, formatWeight } from '../../lib/utils/cn';
@@ -163,8 +163,8 @@ export const BuildComparison: React.FC<BuildComparisonProps> = ({ buildA, buildB
               const idB = buildB.equipped[slot];
               const compA = idA ? COMPONENT_BY_ID[idA] : null;
               const compB = idB ? COMPONENT_BY_ID[idB] : null;
-              const finA = FINISHES[buildA.slotFinishes[slot] ?? buildA.globalFinish];
-              const finB = FINISHES[buildB.slotFinishes[slot] ?? buildB.globalFinish];
+              const finA = getFinishById(buildA.slotFinishes[slot] ?? buildA.globalFinish);
+              const finB = getFinishById(buildB.slotFinishes[slot] ?? buildB.globalFinish);
               const isDiff = idA !== idB || finA.id !== finB.id;
 
               return (

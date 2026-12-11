@@ -1,11 +1,13 @@
 export type PlatformId = 'compact' | 'fullsize' | 'micro' | 'rimfire';
 
-export type FinishId =
+export type BuiltinFinishId =
   | 'black-nitride'
   | 'gold-tin'
   | 'copper-ticn'
   | 'satin-stainless'
   | 'spectrum-pvd';
+
+export type FinishId = BuiltinFinishId | `custom-${string}`;
 
 export interface FinishDefinition {
   id: FinishId;
@@ -24,6 +26,7 @@ export interface FinishDefinition {
   iridescenceIOR: number;
   envMapIntensity: number;
   priceDelta: number;
+  isCustom?: boolean;
 }
 
 export interface PlatformDimensions {

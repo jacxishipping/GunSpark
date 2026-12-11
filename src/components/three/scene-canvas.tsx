@@ -2,12 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { COMPONENT_BY_ID } from '../../lib/catalog/components';
+import { PLATFORMS } from '../../lib/catalog/platforms';
 import { studioAudio } from '../../lib/simulation/audio';
 import { useCatalogStore } from '../../stores/catalog-store';
 import { useCustomizationStore } from '../../stores/customization-store';
+import { useFinishStore } from '../../stores/finish-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
 import { useViewportStore } from '../../stores/viewport-store';
-import type { SlotCategory } from '../../types/component';
+import { SLOT_LABELS, type SlotCategory } from '../../types/component';
 import { CAMERA_PRESETS, SmoothCameraRig } from './camera-controller';
 import { loadNormalizedSlotModel } from './custom-model-loader';
 import { StudioMaterialPool } from './material-pool';
@@ -17,6 +19,7 @@ import {
   type BuiltPlatformModel,
 } from './model-factory';
 import { setupStudioEnvironment, type StudioRig } from './studio-environment';
+import { registerViewportCapture } from './viewport-capture';
 import {
   detectSoftwareWebGL,
   disposeObject3D,
@@ -26,6 +29,60 @@ import {
 
 const _rayMouse = new THREE.Vector2();
 const _targetPos = new THREE.Vector3();
+const _projVec = new THREE.Vector3();
+const _tmpBox = new THREE.Box3();
+const _tmpCenter = new THREE.Vector3();
+const _tmpSize = new THREE.Vector3();
+
+const CAD_SLOTS: SlotCategory[] = ['OPTIC', 'MUZZLE', 'BARREL', 'SLIDE', 'TRIGGER', 'MAG'];
+
+function buildCadDimensionGroup(modelRoot: THREE.Object3D): {
+  group: THREE.Group;
+  lengthAnchor: THREE.Vector3;
+  heightAnchor: THREE.Vector3;
+  lengthInches: number;
+  heightInches: number;
+} {
+  modelRoot.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(modelRoot);
+  const size = new THREE.Vector3();
+  box.getSize(size);
+
+  const group = new THREE.Group();
+  group.name = 'cad-dimension-guides';
+  const yFloor = Math.max(0.08, box.min.y - 0.16);
+  const xBack = box.min.x - 0.24;
+  const tick = 0.06;
+
+  const verts = [
+    // Overall length horizontal rail
+    box.min.x, yFloor, 0, box.max.x, yFloor, 0,
+    box.min.x, yFloor - tick, 0, box.min.x, yFloor + tick, 0,
+    box.max.x, yFloor - tick, 0, box.max.x, yFloor + tick, 0,
+    // Overall height vertical rail
+    xBack, box.min.y, 0, xBack, box.max.y, 0,
+    xBack - tick, box.min.y, 0, xBack + tick, box.min.y, 0,
+    xBack - tick, box.max.y, 0, xBack + tick, box.max.y, 0,
+  ];
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  const mat = new THREE.LineBasicMaterial({ color: 0x6366f1, transparent: true, opacity: 0.72 });
+  const lines = new THREE.LineSegments(geo, mat);
+  group.add(lines);
+
+  // Convert stylized studio units to realistic CAD display dimensions (~3.15 inches per unit)
+  const lengthInches = Number((size.x * 3.15).toFixed(2));
+  const heightInches = Number((size.y * 3.15).toFixed(2));
+
+  return {
+    group,
+    lengthAnchor: new THREE.Vector3((box.min.x + box.max.x) * 0.5, yFloor, 0),
+    heightAnchor: new THREE.Vector3(xBack, (box.min.y + box.max.y) * 0.5, 0),
+    lengthInches,
+    heightInches,
+  };
+}
 
 export const SceneCanvas: React.FC = () => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -40,6 +97,7 @@ export const SceneCanvas: React.FC = () => {
   const previewComponentId = useCustomizationStore((s) => s.previewComponentId);
   const equipComponent = useCustomizationStore((s) => s.equipComponent);
   const customComponents = useCatalogStore((s) => s.customComponents);
+  const customFinishes = useFinishStore((s) => s.customFinishes);
 
   const cameraPreset = useViewportStore((s) => s.cameraPreset);
   const cameraTransitionNonce = useViewportStore((s) => s.cameraTransitionNonce);
@@ -47,6 +105,7 @@ export const SceneCanvas: React.FC = () => {
   const visualMode = useViewportStore((s) => s.visualMode);
   const selectedSlot = useViewportStore((s) => s.selectedSlot);
   const hoveredSlot = useViewportStore((s) => s.hoveredSlot);
+  const showCadCallouts = useViewportStore((s) => s.showCadCallouts);
   const selectSlot = useViewportStore((s) => s.selectSlot);
   const setHoveredSlot = useViewportStore((s) => s.setHoveredSlot);
 
@@ -54,9 +113,16 @@ export const SceneCanvas: React.FC = () => {
   const showGroundGrid = usePreferencesStore((s) => s.showGroundGrid);
   const autoRotate = usePreferencesStore((s) => s.autoRotate);
   const smoothCamera = usePreferencesStore((s) => s.smoothCamera);
+  const unitSystem = usePreferencesStore((s) => s.unitSystem);
   const audioEnabled = usePreferencesStore((s) => s.audioEnabled);
   const audioVolume = usePreferencesStore((s) => s.audioVolume);
   const pushToast = usePreferencesStore((s) => s.pushToast);
+
+  const cadLayerRef = useRef<HTMLDivElement | null>(null);
+  const [cadDimensions, setCadDimensions] = useState<{ lengthIn: number; heightIn: number }>({
+    lengthIn: 7.3,
+    heightIn: 5.0,
+  });
 
   // Refs for persistent Three.js objects so React UI updates never recreate WebGLRenderer
   const engineRef = useRef<{
@@ -69,6 +135,10 @@ export const SceneCanvas: React.FC = () => {
     cameraRig: SmoothCameraRig;
     modelHolder: THREE.Group;
     currentModel: BuiltPlatformModel | null;
+    cadGroup: THREE.Group | null;
+    cadLengthAnchor: THREE.Vector3;
+    cadHeightAnchor: THREE.Vector3;
+    showCadCallouts: boolean;
     explodedFactor: number;
     targetExploded: number;
     isSoftwareGl: boolean;
@@ -259,6 +329,49 @@ export const SceneCanvas: React.FC = () => {
 
         renderer.render(scene, camera);
 
+        // Update screen-projected CAD callout labels directly via DOM transforms (zero React re-renders)
+        if (eng?.showCadCallouts && eng.currentModel && cadLayerRef.current) {
+          const w = canvas.clientWidth;
+          const h = canvas.clientHeight;
+          const placeEl = (el: HTMLElement | null, worldPos: THREE.Vector3) => {
+            if (!el) return;
+            _projVec.copy(worldPos).project(camera);
+            if (_projVec.z > 1) {
+              el.style.opacity = '0';
+              return;
+            }
+            const sx = (_projVec.x * 0.5 + 0.5) * w;
+            const sy = (-_projVec.y * 0.5 + 0.5) * h;
+            el.style.opacity = '1';
+            el.style.transform = `translate(-50%, -50%) translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
+          };
+
+          placeEl(
+            cadLayerRef.current.querySelector<HTMLElement>('[data-cad-id="dim-length"]'),
+            eng.cadLengthAnchor
+          );
+          placeEl(
+            cadLayerRef.current.querySelector<HTMLElement>('[data-cad-id="dim-height"]'),
+            eng.cadHeightAnchor
+          );
+
+          for (const slot of CAD_SLOTS) {
+            const el = cadLayerRef.current.querySelector<HTMLElement>(`[data-cad-slot="${slot}"]`);
+            const grp = eng.currentModel.slotGroups[slot];
+            if (!el || !grp) {
+              if (el) el.style.opacity = '0';
+              continue;
+            }
+            grp.updateMatrixWorld(true);
+            _tmpBox.setFromObject(grp);
+            _tmpBox.getCenter(_tmpCenter);
+            _tmpBox.getSize(_tmpSize);
+            if (slot === 'OPTIC' || slot === 'SLIDE') _tmpCenter.y += _tmpSize.y * 0.65;
+            if (slot === 'MAG') _tmpCenter.y -= _tmpSize.y * 0.45;
+            placeEl(el, _tmpCenter);
+          }
+        }
+
         const done = () => {
           renderBusy = false;
           if (!disposed && (renderDirty || needsAnotherFrame)) {
@@ -365,6 +478,10 @@ export const SceneCanvas: React.FC = () => {
       cameraRig,
       modelHolder,
       currentModel: null,
+      cadGroup: null,
+      cadLengthAnchor: new THREE.Vector3(),
+      cadHeightAnchor: new THREE.Vector3(),
+      showCadCallouts: useViewportStore.getState().showCadCallouts,
       explodedFactor: 0,
       targetExploded: useViewportStore.getState().visualMode === 'exploded' ? 1 : 0,
       isSoftwareGl,
@@ -372,6 +489,14 @@ export const SceneCanvas: React.FC = () => {
       autoRotate: usePreferencesStore.getState().autoRotate,
       requestRender,
     };
+
+    registerViewportCapture(() => {
+      const eng = engineRef.current;
+      if (!eng) return null;
+      // Render synchronously right before reading pixel buffer
+      eng.renderer.render(eng.scene, eng.camera);
+      return eng.renderer.domElement.toDataURL('image/png');
+    });
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -381,6 +506,7 @@ export const SceneCanvas: React.FC = () => {
 
     return () => {
       disposed = true;
+      registerViewportCapture(null);
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       resizeObserver.disconnect();
@@ -391,6 +517,9 @@ export const SceneCanvas: React.FC = () => {
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();
+      if (engineRef.current?.cadGroup) {
+        disposeObject3D(engineRef.current.cadGroup);
+      }
       if (engineRef.current?.currentModel) {
         disposeObject3D(
           engineRef.current.currentModel.root,
@@ -415,6 +544,12 @@ export const SceneCanvas: React.FC = () => {
       eng.currentModel = null;
     }
 
+    if (eng.cadGroup) {
+      eng.scene.remove(eng.cadGroup);
+      disposeObject3D(eng.cadGroup);
+      eng.cadGroup = null;
+    }
+
     const built = buildPlatformModel({
       platformId,
       equipped,
@@ -425,6 +560,14 @@ export const SceneCanvas: React.FC = () => {
 
     eng.modelHolder.add(built.root);
     eng.currentModel = built;
+
+    const cad = buildCadDimensionGroup(built.root);
+    cad.group.visible = eng.showCadCallouts;
+    eng.scene.add(cad.group);
+    eng.cadGroup = cad.group;
+    eng.cadLengthAnchor.copy(cad.lengthAnchor);
+    eng.cadHeightAnchor.copy(cad.heightAnchor);
+    setCadDimensions({ lengthIn: cad.lengthInches, heightIn: cad.heightInches });
 
     // Immediately sync materials on freshly created geometry
     const previewSlot = previewComponentId
@@ -512,10 +655,23 @@ export const SceneCanvas: React.FC = () => {
     if (eng.currentModel) {
       eng.currentModel.xrayEdgesGroup.visible = visualMode === 'xray';
     }
+    if (eng.cadGroup) {
+      eng.cadGroup.visible = showCadCallouts;
+    }
+    eng.showCadCallouts = showCadCallouts;
 
     eng.targetExploded = visualMode === 'exploded' ? 1 : 0;
     eng.requestRender();
-  }, [globalFinish, slotFinishes, visualMode, selectedSlot, hoveredSlot, previewComponentId]);
+  }, [
+    globalFinish,
+    slotFinishes,
+    visualMode,
+    selectedSlot,
+    hoveredSlot,
+    previewComponentId,
+    customFinishes,
+    showCadCallouts,
+  ]);
 
   // 4. Camera presets
   useEffect(() => {
@@ -615,6 +771,65 @@ export const SceneCanvas: React.FC = () => {
       onDrop={handleDrop}
     >
       <div ref={mountRef} className="h-full w-full" aria-label="Interactive 3D Customization Viewport" />
+
+      {/* Interactive CAD Dimensions & Slot Callout Overlay (solid surfaces, zero backdrop-filter) */}
+      {showCadCallouts && (
+        <div
+          ref={cadLayerRef}
+          className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
+          aria-label="CAD dimensional callouts"
+        >
+          <div
+            data-cad-id="dim-length"
+            className="absolute top-0 left-0 rounded border border-[#6366F1] bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-[#4F46E5] shadow-xs tabular-nums"
+            style={{ opacity: 0 }}
+          >
+            L:{' '}
+            {unitSystem === 'metric'
+              ? `${Math.round(cadDimensions.lengthIn * 25.4)} mm`
+              : `${cadDimensions.lengthIn.toFixed(2)} in`}
+          </div>
+          <div
+            data-cad-id="dim-height"
+            className="absolute top-0 left-0 rounded border border-[#6366F1] bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-[#4F46E5] shadow-xs tabular-nums"
+            style={{ opacity: 0 }}
+          >
+            H:{' '}
+            {unitSystem === 'metric'
+              ? `${Math.round(cadDimensions.heightIn * 25.4)} mm`
+              : `${cadDimensions.heightIn.toFixed(2)} in`}
+          </div>
+
+          {CAD_SLOTS.map((slot) => {
+            const compId = equipped[slot];
+            const comp = compId ? COMPONENT_BY_ID[compId] : null;
+            if (!comp) return null;
+            const active = selectedSlot === slot;
+            return (
+              <button
+                key={slot}
+                type="button"
+                data-cad-slot={slot}
+                onClick={() => selectSlot(slot, comp.id)}
+                style={{ opacity: 0 }}
+                className={`pointer-events-auto absolute top-0 left-0 flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shadow-xs transition-colors ${
+                  active
+                    ? 'border-[#6366F1] bg-[#EEF2FF] text-[#4F46E5]'
+                    : 'border-[#CBD5E1] bg-white text-[#111827] hover:border-[#6366F1]'
+                }`}
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[#6366F1]" />
+                <span>{SLOT_LABELS[slot].short}</span>
+                <span className="max-w-[110px] truncate text-[#64748B]">{comp.name}</span>
+              </button>
+            );
+          })}
+
+          <div className="absolute right-3 bottom-16 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 font-mono text-[10px] text-[#64748B] shadow-xs">
+            {PLATFORMS[platformId].code} · CAD Callout Mode
+          </div>
+        </div>
+      )}
 
       {isDraggingOver && (
         <div className="pointer-events-none absolute inset-4 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-[#6366F1] bg-white/80">

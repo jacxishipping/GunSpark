@@ -1,5 +1,5 @@
 import React from 'react';
-import { FINISHES } from '../../lib/catalog/finishes';
+import { getFinishById } from '../../lib/catalog/finishes';
 import type { GeometryVariant, SlotCategory } from '../../types/component';
 import type { FinishId } from '../../types/platform';
 
@@ -16,7 +16,7 @@ export const ComponentThumbnail: React.FC<ComponentThumbnailProps> = ({
   finishId = 'black-nitride',
   className = 'h-10 w-14',
 }) => {
-  const finish = FINISHES[finishId];
+  const finish = getFinishById(finishId);
   const strokeColor = '#334155';
   const fillColor =
     finishId === 'black-nitride'

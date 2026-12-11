@@ -5,12 +5,15 @@ import type { SlotCategory } from '../../types/component';
 
 const platformIdSchema = z.enum(['compact', 'fullsize', 'micro', 'rimfire']);
 
-const finishIdSchema = z.enum([
-  'black-nitride',
-  'gold-tin',
-  'copper-ticn',
-  'satin-stainless',
-  'spectrum-pvd',
+const finishIdSchema = z.union([
+  z.enum([
+    'black-nitride',
+    'gold-tin',
+    'copper-ticn',
+    'satin-stainless',
+    'spectrum-pvd',
+  ]),
+  z.string().regex(/^custom-[a-zA-Z0-9_-]{2,64}$/),
 ]);
 
 const presetIdSchema = z.enum([

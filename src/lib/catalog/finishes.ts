@@ -1,6 +1,6 @@
-import type { FinishDefinition, FinishId } from '../../types/platform';
+import type { BuiltinFinishId, FinishDefinition, FinishId } from '../../types/platform';
 
-export const FINISHES: Record<FinishId, FinishDefinition> = {
+export const FINISHES: Record<string, FinishDefinition> = {
   'black-nitride': {
     id: 'black-nitride',
     name: 'Black Nitride',
@@ -93,6 +93,14 @@ export const FINISHES: Record<FinishId, FinishDefinition> = {
   },
 };
 
+export const BUILTIN_FINISH_IDS = new Set<BuiltinFinishId>([
+  'black-nitride',
+  'satin-stainless',
+  'gold-tin',
+  'copper-ticn',
+  'spectrum-pvd',
+]);
+
 export const FINISH_LIST: FinishDefinition[] = [
   FINISHES['black-nitride'],
   FINISHES['satin-stainless'],
@@ -100,3 +108,23 @@ export const FINISH_LIST: FinishDefinition[] = [
   FINISHES['copper-ticn'],
   FINISHES['spectrum-pvd'],
 ];
+
+export function syncCustomFinishesIntoRegistry(customFinishes: FinishDefinition[]): void {
+  for (const key of Object.keys(FINISHES)) {
+    if (!BUILTIN_FINISH_IDS.has(key as BuiltinFinishId)) {
+      delete FINISHES[key];
+    }
+  }
+  for (const fin of customFinishes) {
+    if (!BUILTIN_FINISH_IDS.has(fin.id as BuiltinFinishId)) {
+      FINISHES[fin.id] = { ...fin, isCustom: true };
+    }
+  }
+}
+
+export function getFinishById(id: FinishId | string | null | undefined): FinishDefinition {
+  if (id && FINISHES[id]) {
+    return FINISHES[id];
+  }
+  return FINISHES['black-nitride'];
+}
