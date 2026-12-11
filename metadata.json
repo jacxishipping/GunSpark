@@ -1,0 +1,6 @@
+{
+  "name": "True Precision 3D Pro",
+  "description": "Premium browser-based 3D customization studio and fictionalized virtual target-range simulation platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
