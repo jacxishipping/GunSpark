@@ -11,7 +11,51 @@ import {
   type SlotCategory,
 } from '../types/component.ts';
 import type { FinishId, PlatformId } from '../types/platform.ts';
+import type { ImageViewAngle } from '../types/image-to-3d.ts';
 import type { VaultFirearmCondition, VaultFirearmStatus } from '../types/vault.ts';
+
+export interface MultiViewImageInput {
+  imageBase64: string;
+  mimeType: string;
+  viewAngle?: ImageViewAngle;
+}
+
+const MULTI_VIEW_LABELS: Record<ImageViewAngle, string> = {
+  'primary-side': 'Primary Side Profile',
+  'opposite-side': 'Opposite Side Profile',
+  'top-profile': 'Top / Overhead View',
+  'front-detail': 'Front / 3-4 Detail View',
+};
+
+function normalizeMultiViewInputs(input: {
+  imageBase64?: string;
+  mimeType?: string;
+  images?: MultiViewImageInput[];
+}): MultiViewImageInput[] {
+  if (Array.isArray(input.images) && input.images.length > 0) {
+    return input.images.slice(0, 4);
+  }
+  if (input.imageBase64 && input.mimeType) {
+    return [{ imageBase64: input.imageBase64, mimeType: input.mimeType, viewAngle: 'primary-side' }];
+  }
+  return [];
+}
+
+function buildMultiViewParts(images: MultiViewImageInput[], prompt: string) {
+  const parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }> = [];
+  images.forEach((img, idx) => {
+    const label = img.viewAngle ? MULTI_VIEW_LABELS[img.viewAngle] : `Angle ${idx + 1}`;
+    parts.push({ text: `[Angle ${idx + 1} — ${label}]` });
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.imageBase64,
+      },
+    });
+  });
+  parts.push({ text: prompt });
+  return parts;
+}
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env['GEMINI_API_KEY'];
@@ -153,12 +197,17 @@ const VAULT_FROM_IMAGE_SCHEMA = {
 };
 
 export async function generateVaultFirearmFromImage(input: {
-  imageBase64: string;
-  mimeType: string;
+  imageBase64?: string;
+  mimeType?: string;
+  images?: MultiViewImageInput[];
   notes?: string;
 }): Promise<{ draft: GeneratedVaultFirearmDraft; model: string }> {
   const ai = getGeminiClient();
   const model = 'gemini-4-hydrogen';
+  const images = normalizeMultiViewInputs(input);
+  if (images.length === 0) {
+    throw new Error('At least one firearm photograph is required.');
+  }
 
   const catalogReference = CATALOG_COMPONENTS.map(
     (c) =>
@@ -167,9 +216,9 @@ export async function generateVaultFirearmFromImage(input: {
 
   const prompt = [
     'You are a precision 3D firearm configurator and vault catalog specialist.',
-    'Analyze the uploaded photograph of a handgun/firearm and return a complete Gun Vault inventory record AND matching modular 3D Studio build configuration in strict JSON.',
+    `Analyze the uploaded ${images.length} photograph(s) of the SAME handgun/firearm (cross-referencing all angles) and return a complete Gun Vault inventory record AND matching modular 3D Studio build configuration in strict JSON.`,
     'Select the closest platformId from: compact (mid-size Glock 19/P320 compact class), fullsize (duty/competition full-length), micro (slim concealed-carry P365/G43 class), rimfire (tubular/target .22 LR pistol).',
-    'For equipped slots, ONLY use exact component IDs from the catalog list below that match the chosen platformId (or null for optional empty slots like MUZZLE or ACCESSORY when none is visible in the photo).',
+    'For equipped slots, ONLY use exact component IDs from the catalog list below that match the chosen platformId (or null for optional empty slots like MUZZLE or ACCESSORY when none is visible across the photos).',
     'Choose globalFinish and optional slotFinishes from: black-nitride, satin-stainless, gold-tin, copper-ticn, spectrum-pvd.',
     'Focus purely on visual identification, commercial specs, finishes, and 3D configurator part matching.',
     input.notes?.trim() ? `User notes: ${input.notes.trim()}` : '',
@@ -183,15 +232,7 @@ export async function generateVaultFirearmFromImage(input: {
   const response = await ai.models.generateContent({
     model,
     contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: input.mimeType,
-            data: input.imageBase64,
-          },
-        },
-        { text: prompt },
-      ],
+      parts: buildMultiViewParts(images, prompt),
     },
     config: {
       responseMimeType: 'application/json',
@@ -404,13 +445,18 @@ const CATALOG_FROM_IMAGE_SCHEMA = {
 };
 
 export async function generateCatalogComponentsFromImage(input: {
-  imageBase64: string;
-  mimeType: string;
+  imageBase64?: string;
+  mimeType?: string;
+  images?: MultiViewImageInput[];
   mode: 'single' | 'breakdown';
   notes?: string;
 }): Promise<GeneratedCatalogResponse> {
   const ai = getGeminiClient();
   const model = 'gemini-4-hydrogen';
+  const images = normalizeMultiViewInputs(input);
+  if (images.length === 0) {
+    throw new Error('At least one product photograph is required.');
+  }
 
   const variantGuide = ALL_SLOTS.map(
     (slot) => `${slot}: ${VALID_VARIANTS_BY_SLOT[slot].join(', ')}`
@@ -418,8 +464,8 @@ export async function generateCatalogComponentsFromImage(input: {
 
   const modeInstruction =
     input.mode === 'single'
-      ? 'The image depicts a SINGLE aftermarket component or accessory. Return an array with exactly 1 highly accurate component record matching the primary item in the photo.'
-      : 'Analyze the image and extract ALL clearly visible modular components (e.g. SLIDE, BARREL, OPTIC, MUZZLE, MAG, TRIGGER, FRAME, ACCESSORY) as distinct commercial catalog parts (between 1 and 7 components depending on what is visible).';
+      ? `The ${images.length} uploaded angle photo(s) depict a SINGLE aftermarket component or accessory from multiple views. Cross-reference all views and return an array with exactly 1 highly accurate component record matching the item.`
+      : `Analyze all ${images.length} uploaded angle photo(s) of the object together and extract ALL clearly visible modular components (e.g. SLIDE, BARREL, OPTIC, MUZZLE, MAG, TRIGGER, FRAME, ACCESSORY) as distinct commercial catalog parts (between 1 and 7 components depending on what is visible across views).`;
 
   const prompt = [
     'You are an aftermarket firearm parts catalog curator and industrial 3D component classifier.',
@@ -438,15 +484,7 @@ export async function generateCatalogComponentsFromImage(input: {
   const response = await ai.models.generateContent({
     model,
     contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: input.mimeType,
-            data: input.imageBase64,
-          },
-        },
-        { text: prompt },
-      ],
+      parts: buildMultiViewParts(images, prompt),
     },
     config: {
       responseMimeType: 'application/json',

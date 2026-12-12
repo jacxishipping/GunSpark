@@ -3,6 +3,7 @@ import { PRESETS } from '../lib/catalog/presets';
 import { auth, authFetch } from '../lib/firebase';
 import { sanitizeBuildCompatibility } from '../lib/validation/build-schema';
 import type { SlotCategory } from '../types/component';
+import type { ActiveReconstructedModel } from '../types/image-to-3d';
 import type { FinishId, PlatformId } from '../types/platform';
 import type {
   VaultFirearm,
@@ -104,6 +105,31 @@ function isSafeImageDataUrl(value: unknown): value is string {
   );
 }
 
+function sanitizeReconstructedModel(raw: unknown): ActiveReconstructedModel | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+  if (typeof m.id !== 'string' || typeof m.title !== 'string') return null;
+  if (!isSafeImageDataUrl(m.imageDataUrl)) return null;
+  if (!m.blueprint || typeof m.blueprint !== 'object') return null;
+  const preset =
+    m.detailPreset === 'high-relief' || m.detailPreset === 'modular-cad'
+      ? m.detailPreset
+      : 'photoreal-studio';
+  return {
+    id: m.id.slice(0, 80),
+    title: m.title.slice(0, 90),
+    imageDataUrl: m.imageDataUrl,
+    detailPreset: preset,
+    reliefMultiplier:
+      typeof m.reliefMultiplier === 'number' && Number.isFinite(m.reliefMultiplier)
+        ? Math.min(2, Math.max(0.4, m.reliefMultiplier))
+        : undefined,
+    blueprint: m.blueprint as ActiveReconstructedModel['blueprint'],
+    modelUsed: typeof m.modelUsed === 'string' ? m.modelUsed.slice(0, 80) : 'gemini-4-hydrogen',
+    createdAt: typeof m.createdAt === 'string' ? m.createdAt.slice(0, 48) : new Date().toISOString(),
+  };
+}
+
 function sanitizeVaultEntry(raw: unknown): VaultFirearm | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -195,6 +221,7 @@ function sanitizeVaultEntry(raw: unknown): VaultFirearm | null {
       typeof r.notes === 'string' && r.notes.trim() ? r.notes.trim().slice(0, 600) : undefined,
     isFavorite: Boolean(r.isFavorite),
     thumbnailDataUrl: isSafeImageDataUrl(r.thumbnailDataUrl) ? r.thumbnailDataUrl : null,
+    reconstructedModel: sanitizeReconstructedModel(r.reconstructedModel),
     platformId: normalized.platformId,
     globalFinish: normalized.globalFinish,
     equipped: normalized.equipped,
@@ -352,6 +379,10 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
           : draft.thumbnailDataUrl === null
             ? null
             : existing?.thumbnailDataUrl ?? null,
+      reconstructedModel:
+        draft.reconstructedModel !== undefined
+          ? sanitizeReconstructedModel(draft.reconstructedModel)
+          : existing?.reconstructedModel ?? null,
       platformId: draft.platformId,
       globalFinish: draft.globalFinish,
       equipped: { ...draft.equipped },

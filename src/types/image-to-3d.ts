@@ -3,6 +3,14 @@ import type { FinishId, PlatformId } from './platform';
 
 export type ImageTo3DDetailPreset = 'photoreal-studio' | 'high-relief' | 'modular-cad';
 
+export type ImageViewAngle = 'primary-side' | 'opposite-side' | 'top-profile' | 'front-detail';
+
+export interface ReconstructedViewImage {
+  dataUrl: string;
+  viewAngle: ImageViewAngle;
+  label?: string;
+}
+
 export type ImageTo3DSurfaceType =
   | 'matte-nitride'
   | 'brushed-steel'
@@ -66,6 +74,16 @@ export interface ImageTo3DBlueprint {
   thicknessRatio: number;
   /** Chamfered bevel / organic curvature depth factor (0.08..0.28) */
   reliefDepth: number;
+  /** Multi-view fusion metadata when 2–4 photographs are analyzed */
+  primaryViewIndex?: number;
+  reverseViewIndex?: number | null;
+  reverseFacingDirection?: 'right' | 'left';
+  reverseBackgroundMode?: 'light' | 'dark' | 'complex';
+  reverseBoundingBoxNorm?: ImageTo3DBoundingBox | null;
+  /** 8–12 sampled normalized Z-depth cross-section multipliers from rear (-X) to front (+X) */
+  topWidthProfile?: number[];
+  viewCountAnalyzed?: number;
+  multiViewNotes?: string;
   materials: {
     primary: ImageTo3DMaterialZone;
     secondary: ImageTo3DMaterialZone;
@@ -82,7 +100,10 @@ export interface ActiveReconstructedModel {
   id: string;
   title: string;
   imageDataUrl: string;
+  /** Full multi-angle views (including primary + opposite/top/front views) */
+  viewImages?: ReconstructedViewImage[];
   detailPreset: ImageTo3DDetailPreset;
+  reliefMultiplier?: number;
   blueprint: ImageTo3DBlueprint;
   modelUsed: string;
   createdAt: string;

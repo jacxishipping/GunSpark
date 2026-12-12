@@ -98,6 +98,7 @@ export const GunVaultPage: React.FC = () => {
   const importFirearms = useVaultStore((s) => s.importFirearms);
 
   const loadSavedBuild = useCustomizationStore((s) => s.loadSavedBuild);
+  const setReconstructedModel = useViewportStore((s) => s.setReconstructedModel);
   const clearReconstructedModel = useViewportStore((s) => s.clearReconstructedModel);
   const user = useAuthStore((s) => s.user);
   const audioEnabled = usePreferencesStore((s) => s.audioEnabled);
@@ -198,12 +199,18 @@ export const GunVaultPage: React.FC = () => {
   };
 
   const handleLoadInStudio = (item: VaultFirearm) => {
-    clearReconstructedModel();
     loadSavedBuild(toSavedBuildShape(item));
+    if (item.reconstructedModel) {
+      setReconstructedModel(item.reconstructedModel);
+    } else {
+      clearReconstructedModel();
+    }
     studioAudio.playEquipClick(audioEnabled, audioVolume);
     pushToast({
       title: `Loaded ${item.nickname}`,
-      description: 'Mounted vaulted firearm configuration in the 3D Studio.',
+      description: item.reconstructedModel
+        ? 'Mounted Real 3D photo reconstruction in the 3D Studio viewport.'
+        : 'Mounted vaulted firearm configuration in the 3D Studio.',
       tone: 'success',
     });
     navigate('/');
@@ -609,6 +616,12 @@ export const GunVaultPage: React.FC = () => {
                     </div>
                   ) : (
                     <BuildSilhouettePreview build={toSavedBuildShape(item)} />
+                  )}
+
+                  {item.reconstructedModel && (
+                    <span className="absolute top-2 left-2 rounded-md border border-[#C7D2FE] bg-[#EEF2FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#4338CA] shadow-xs">
+                      Real 3D
+                    </span>
                   )}
 
                   <button

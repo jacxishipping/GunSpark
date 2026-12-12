@@ -1,9 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   AlertCircle,
   ExternalLink,
-  ImagePlus,
   Loader2,
   RotateCcw,
   ShieldCheck,
@@ -25,7 +24,27 @@ import {
   type VaultFirearmCondition,
   type VaultFirearmStatus,
 } from '../../types/vault';
+import type {
+  ActiveReconstructedModel,
+  ImageTo3DBlueprint,
+  ImageTo3DDetailPreset,
+  ReconstructedViewImage,
+} from '../../types/image-to-3d';
 import { Mini3DBuildPreview } from '../three/mini-3d-preview';
+import { Reconstructed3DPreview } from '../three/reconstructed-3d-preview';
+import {
+  compressViewImagesForStorage,
+  MultiAnglePhotoUploader,
+  type UploadedAnglePhoto,
+} from '../ui/multi-angle-photo-uploader';
+import { useScanProgress, type ScanStage } from '../ui/photo-laser-scan-overlay';
+
+const VAULT_SCAN_STAGES: ScanStage[] = [
+  { threshold: 0, label: 'Scanning multi-angle profiles...' },
+  { threshold: 25, label: 'Cross-referencing depth & PBR zones...' },
+  { threshold: 56, label: 'Sculpting dual-sided 3D mesh...' },
+  { threshold: 82, label: 'Calibrating Vault & Studio specs...' },
+];
 
 interface VaultFromImageDialogProps {
   open: boolean;
@@ -49,21 +68,6 @@ interface GeneratedVaultDraft {
   slotFinishes: Partial<Record<SlotCategory, FinishId>>;
   detectedSummary: string;
   confidence: number;
-}
-
-const ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const MAX_UPLOAD_BYTES = 6 * 1024 * 1024;
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('Could not read selected image.'));
-    };
-    reader.onerror = () => reject(new Error('Failed to load image file.'));
-    reader.readAsDataURL(file);
-  });
 }
 
 function createCompressedThumbnail(dataUrl: string): Promise<string> {
@@ -103,28 +107,33 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
   const audioVolume = usePreferencesStore((s) => s.audioVolume);
   const pushToast = usePreferencesStore((s) => s.pushToast);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
-  const [imageBase64, setImageBase64] = useState<string | null>(null);
-  const [mimeType, setMimeType] = useState<string>('image/jpeg');
+  const [photos, setPhotos] = useState<UploadedAnglePhoto[]>([]);
+  const [viewImages, setViewImages] = useState<ReconstructedViewImage[]>([]);
   const [userNotes, setUserNotes] = useState('');
-  const [isDragging, setIsDragging] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [draft, setDraft] = useState<GeneratedVaultDraft | null>(null);
   const [serialNumber, setSerialNumber] = useState('');
+  const [blueprint3d, setBlueprint3d] = useState<ImageTo3DBlueprint | null>(null);
+  const [model3dUsed, setModel3dUsed] = useState('gemini-4-hydrogen');
+  const [detailPreset, setDetailPreset] = useState<ImageTo3DDetailPreset>('photoreal-studio');
+  const [reliefMultiplier, setReliefMultiplier] = useState<number>(1.0);
+  const [previewTab, setPreviewTab] = useState<'real3d' | 'modular'>('real3d');
+  const scan = useScanProgress(analyzing, VAULT_SCAN_STAGES);
 
   const resetAll = () => {
-    setPreviewDataUrl(null);
-    setImageBase64(null);
+    setPhotos([]);
+    setViewImages([]);
     setUserNotes('');
     setDraft(null);
+    setBlueprint3d(null);
+    setDetailPreset('photoreal-studio');
+    setReliefMultiplier(1.0);
+    setPreviewTab('real3d');
     setSerialNumber('');
     setError(null);
     setAnalyzing(false);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleClose = (nextOpen: boolean) => {
@@ -134,53 +143,110 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
     onOpenChange(nextOpen);
   };
 
-  const handleSelectedFile = async (file: File) => {
-    setError(null);
-    if (!ALLOWED_MIMES.has(file.type)) {
-      setError('Please upload a PNG, JPEG, or WebP photograph.');
-      return;
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setError('Image exceeds the 6 MB upload limit.');
-      return;
-    }
-
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const commaIdx = dataUrl.indexOf(',');
-      if (commaIdx === -1) throw new Error('Invalid image encoding.');
-      setPreviewDataUrl(dataUrl);
-      setImageBase64(dataUrl.slice(commaIdx + 1));
-      setMimeType(file.type);
-      setDraft(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to read image.');
-    }
+  const handlePhotosChange = (next: UploadedAnglePhoto[]) => {
+    setPhotos(next);
+    setDraft(null);
+    setBlueprint3d(null);
+    setViewImages([]);
   };
 
   const handleAnalyze = async () => {
-    if (!imageBase64) return;
+    if (photos.length === 0) return;
     setAnalyzing(true);
     setError(null);
 
+    const requestImages = photos.map((p) => ({
+      imageBase64: p.base64,
+      mimeType: p.mimeType,
+      viewAngle: p.viewAngle,
+    }));
+
     try {
-      const res = await fetch('/api/ai/vault-from-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType,
-          notes: userNotes.trim() || undefined,
+      const [vaultResult, reconResult] = await Promise.allSettled([
+        fetch('/api/ai/vault-from-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            images: requestImages,
+            notes: userNotes.trim() || undefined,
+          }),
+        }).then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as {
+            draft?: GeneratedVaultDraft;
+            error?: string;
+          };
+          if (!res.ok || !data.draft) {
+            throw new Error(data.error || 'Could not identify firearm details from these photos.');
+          }
+          return data.draft;
         }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        draft?: GeneratedVaultDraft;
-        error?: string;
-      };
-      if (!res.ok || !data.draft) {
-        throw new Error(data.error || 'Could not identify firearm details from this photo.');
+        fetch('/api/ai/image-to-3d', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            images: requestImages,
+            detailPreset,
+            notes: userNotes.trim() || undefined,
+          }),
+        }).then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as {
+            blueprint?: ImageTo3DBlueprint;
+            model?: string;
+            error?: string;
+          };
+          if (!res.ok || !data.blueprint) {
+            throw new Error(data.error || '3D blueprint reconstruction failed.');
+          }
+          return {
+            blueprint: data.blueprint,
+            model: data.model || 'gemini-4-hydrogen',
+          };
+        }),
+      ]);
+
+      const reconData = reconResult.status === 'fulfilled' ? reconResult.value : null;
+      let vaultDraft = vaultResult.status === 'fulfilled' ? vaultResult.value : null;
+
+      if (!vaultDraft && reconData) {
+        const bp = reconData.blueprint;
+        const plat = PLATFORMS[bp.recommendedPlatformId];
+        const fallbackEquipped = {} as Record<SlotCategory, string | null>;
+        for (const slot of ALL_SLOTS) {
+          fallbackEquipped[slot] = plat.defaultEquipped[slot] ?? null;
+        }
+        vaultDraft = {
+          nickname: bp.title,
+          manufacturer: bp.manufacturer,
+          modelName: bp.modelName,
+          caliber: bp.recommendedPlatformId === 'rimfire' ? '.22 LR' : '9mm Luger',
+          condition: 'Excellent',
+          status: 'stored',
+          estimatedValue: 750,
+          storageLocation: VAULT_LOCATIONS[0],
+          notes: bp.summary,
+          platformId: bp.recommendedPlatformId,
+          globalFinish: bp.suggestedGlobalFinish,
+          equipped: fallbackEquipped,
+          slotFinishes: {},
+          detectedSummary: bp.summary,
+          confidence: bp.confidence,
+        };
       }
-      setDraft(data.draft);
+
+      if (!vaultDraft) {
+        const errMsg =
+          vaultResult.status === 'rejected' && vaultResult.reason instanceof Error
+            ? vaultResult.reason.message
+            : 'Could not identify firearm or build 3D geometry from these photos.';
+        throw new Error(errMsg);
+      }
+
+      const compressedViews = await compressViewImagesForStorage(photos, 760);
+      setViewImages(compressedViews);
+      setDraft(vaultDraft);
+      setBlueprint3d(reconData?.blueprint ?? null);
+      setModel3dUsed(reconData?.model ?? 'gemini-4-hydrogen');
+      setPreviewTab(reconData ? 'real3d' : 'modular');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Image analysis failed.');
     } finally {
@@ -190,8 +256,30 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
 
   const handleStore = async (openInStudio: boolean) => {
     if (!draft) return;
-    const thumbnail = previewDataUrl ? await createCompressedThumbnail(previewDataUrl) : null;
+    const primaryIdx = blueprint3d?.primaryViewIndex ?? 0;
+    const primaryRaw = photos[primaryIdx]?.dataUrl ?? photos[0]?.dataUrl ?? null;
+    const thumbnail = primaryRaw ? await createCompressedThumbnail(primaryRaw) : null;
     const today = new Date().toISOString().slice(0, 10);
+
+    const compressedViews =
+      viewImages.length > 0 ? viewImages : await compressViewImagesForStorage(photos, 760);
+    const reconSourceUrl =
+      compressedViews[primaryIdx]?.dataUrl ?? thumbnail ?? compressedViews[0]?.dataUrl ?? null;
+
+    const reconstructedModel: ActiveReconstructedModel | null =
+      blueprint3d && reconSourceUrl
+        ? {
+            id: `recon-${Date.now().toString(36)}`,
+            title: draft.nickname.trim() || blueprint3d.title,
+            imageDataUrl: reconSourceUrl,
+            viewImages: compressedViews,
+            detailPreset,
+            reliefMultiplier,
+            blueprint: blueprint3d,
+            modelUsed: model3dUsed,
+            createdAt: new Date().toISOString(),
+          }
+        : null;
 
     const saved = saveFirearm({
       nickname: draft.nickname.trim() || `${draft.manufacturer} ${draft.modelName}`.trim(),
@@ -208,6 +296,7 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
       notes: draft.notes.trim() || undefined,
       isFavorite: false,
       thumbnailDataUrl: thumbnail,
+      reconstructedModel,
       platformId: draft.platformId,
       globalFinish: draft.globalFinish,
       equipped: draft.equipped,
@@ -216,8 +305,10 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
 
     studioAudio.playEquipClick(audioEnabled, audioVolume);
     pushToast({
-      title: `Created ${saved.nickname} from image`,
-      description: `Stored in ${saved.storageLocation} with matched 3D Studio configuration.`,
+      title: `Created ${saved.nickname} from ${Math.max(1, compressedViews.length)} photo${compressedViews.length === 1 ? '' : 's'}`,
+      description: reconstructedModel
+        ? `Stored in ${saved.storageLocation} with Multi-View Real 3D reconstruction.`
+        : `Stored in ${saved.storageLocation} with matched 3D Studio configuration.`,
       tone: 'success',
     });
 
@@ -226,6 +317,12 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
       onCreatedAndOpenStudio?.(saved);
     }
   };
+
+  const primaryViewUrl =
+    viewImages[blueprint3d?.primaryViewIndex ?? 0]?.dataUrl ??
+    photos[blueprint3d?.primaryViewIndex ?? 0]?.dataUrl ??
+    photos[0]?.dataUrl ??
+    null;
 
   return (
     <Dialog.Root open={open} onOpenChange={handleClose}>
@@ -240,11 +337,11 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
               </div>
               <div>
                 <Dialog.Title className="text-sm font-semibold text-[#111827]">
-                  Create Gun from Image
+                  Create Gun from Multi-Angle Photos
                 </Dialog.Title>
                 <Dialog.Description className="text-xs text-[#64748B]">
-                  Upload a firearm photo to automatically identify specs, match 3D Studio parts, and
-                  store it in your Gun Vault.
+                  Upload 1–4 angles of your firearm to reconstruct a dual-sided Real 3D model, match
+                  parts, and store it in your Gun Vault.
                 </Dialog.Description>
               </div>
             </div>
@@ -261,87 +358,62 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
 
           {/* Body */}
           <div className="studio-scroll flex-1 overflow-y-auto p-5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleSelectedFile(file);
-              }}
-              className="hidden"
-            />
-
             {!draft ? (
               <div className="space-y-4">
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDragging(true);
-                  }}
-                  onDragLeave={() => setIsDragging(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDragging(false);
-                    const file = e.dataTransfer.files?.[0];
-                    if (file) void handleSelectedFile(file);
-                  }}
-                  onClick={() => fileInputRef.current?.click()}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      fileInputRef.current?.click();
-                    }
-                  }}
-                  className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors ${
-                    isDragging
-                      ? 'border-[#6366F1] bg-[#EEF2FF]/60'
-                      : 'border-[#CBD5E1] bg-[#F8FAFC] hover:border-[#94A3B8]'
-                  }`}
-                >
-                  {previewDataUrl ? (
-                    <div className="flex flex-col items-center gap-3">
-                      <img
-                        src={previewDataUrl}
-                        alt="Uploaded firearm preview"
-                        referrerPolicy="no-referrer"
-                        className="max-h-56 w-auto rounded-lg border border-[#E5E7EB] bg-white object-contain p-1.5"
-                      />
-                      <span className="text-xs font-medium text-[#4F46E5]">
-                        Click or drop another photo to replace
-                      </span>
-                    </div>
-                  ) : (
-                    <>
-                      <ImagePlus className="h-8 w-8 text-[#6366F1]" />
-                      <p className="mt-2.5 text-sm font-semibold text-[#111827]">
-                        Drop a firearm photo here, or click to browse
-                      </p>
-                      <p className="mt-1 text-xs text-[#64748B]">
-                        PNG, JPEG, or WebP up to 6 MB · Side profile photos produce the sharpest 3D
-                        component matching
-                      </p>
-                    </>
-                  )}
-                </div>
+                <MultiAnglePhotoUploader
+                  photos={photos}
+                  onChange={handlePhotosChange}
+                  onError={setError}
+                  scanning={analyzing}
+                  scanProgress={scan.progress}
+                  scanStageLabel={scan.stageLabel}
+                  helperText="Upload Primary Side + Opposite Side + Top / Front views (1–4 photos) to produce authentic dual-sided 3D Vault builds."
+                />
 
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[#111827]">
-                    Optional Notes{' '}
-                    <span className="font-normal text-[#64748B]">
-                      (caliber, optic model, or aftermarket parts)
-                    </span>
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={280}
-                    value={userNotes}
-                    onChange={(e) => setUserNotes(e.target.value)}
-                    placeholder="e.g. Compact 9mm with threaded barrel, micro red dot, and tungsten finish"
-                    className="w-full rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs text-[#111827] placeholder-[#94A3B8] focus:border-[#6366F1] focus:outline-none"
-                  />
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#111827]">
+                      3D Sculpt Profile
+                    </label>
+                    <div className="flex items-center gap-1 rounded-lg bg-[#F1F5F9] p-1">
+                      {(
+                        [
+                          { id: 'photoreal-studio', label: 'Photoreal 3D' },
+                          { id: 'high-relief', label: 'High-Relief Sculpt' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={analyzing}
+                          onClick={() => setDetailPreset(opt.id)}
+                          className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                            detailPreset === opt.id
+                              ? 'bg-white text-[#111827] shadow-xs'
+                              : 'text-[#64748B] hover:text-[#111827]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#111827]">
+                      Optional Notes{' '}
+                      <span className="font-normal text-[#64748B]">
+                        (caliber, optic, or parts)
+                      </span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={280}
+                      value={userNotes}
+                      onChange={(e) => setUserNotes(e.target.value)}
+                      placeholder="e.g. Compact 9mm with threaded barrel, red dot"
+                      className="w-full rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-xs text-[#111827] placeholder-[#94A3B8] focus:border-[#6366F1] focus:outline-none"
+                    />
+                  </div>
                 </div>
 
                 {error && (
@@ -362,51 +434,73 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
                   </Dialog.Close>
                   <button
                     type="button"
-                    disabled={!imageBase64 || analyzing}
+                    disabled={photos.length === 0 || analyzing}
                     onClick={() => void handleAnalyze()}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#4338CA] disabled:opacity-50"
                   >
                     {analyzing ? (
                       <>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Analyzing Photo...
+                        Building Real 3D ({photos.length} view{photos.length === 1 ? '' : 's'})...
                       </>
                     ) : (
                       <>
                         <Sparkles className="h-3.5 w-3.5" />
-                        Analyze &amp; Build Gun
+                        {photos.length > 1
+                          ? `Analyze ${photos.length} Views & Build 3D`
+                          : 'Analyze & Build Real 3D'}
                       </>
                     )}
                   </button>
                 </div>
               </div>
             ) : (
-              /* Step 2: Review Extracted Vault Record + Matched 3D Configuration */
+              /* Step 2: Review Extracted Vault Record + Multi-View Real 3D Reconstruction */
               <div className="space-y-5">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {/* Uploaded Reference Photo */}
+                  {/* Uploaded Multi-Angle Reference Strip */}
                   <div className="flex flex-col rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
                     <div className="mb-2 flex items-center justify-between">
                       <span className="text-[11px] font-semibold text-[#111827]">
-                        Reference Photo
+                        Reference Angles ({photos.length})
                       </span>
                       <button
                         type="button"
-                        onClick={() => setDraft(null)}
+                        onClick={() => {
+                          setDraft(null);
+                          setBlueprint3d(null);
+                        }}
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] hover:underline"
                       >
                         <RotateCcw className="h-3 w-3" />
-                        Replace
+                        Edit Photos
                       </button>
                     </div>
-                    {previewDataUrl && (
-                      <div className="flex h-44 w-full items-center justify-center overflow-hidden rounded-lg border border-[#E5E7EB] bg-white p-2">
+                    {primaryViewUrl && (
+                      <div className="flex h-32 w-full items-center justify-center overflow-hidden rounded-lg border border-[#E5E7EB] bg-white p-1.5">
                         <img
-                          src={previewDataUrl}
+                          src={primaryViewUrl}
                           alt={draft.nickname}
                           referrerPolicy="no-referrer"
                           className="max-h-full w-auto object-contain"
                         />
+                      </div>
+                    )}
+                    {photos.length > 1 && (
+                      <div className="mt-1.5 grid grid-cols-4 gap-1">
+                        {photos.map((p) => (
+                          <div
+                            key={p.id}
+                            className="h-10 overflow-hidden rounded border border-[#E5E7EB] bg-white p-0.5"
+                            title={p.viewAngle}
+                          >
+                            <img
+                              src={p.dataUrl}
+                              alt={p.viewAngle}
+                              className="h-full w-full object-contain"
+                            />
+                          </div>
+                        ))}
                       </div>
                     )}
                     <p className="mt-2 line-clamp-2 text-[11px] leading-relaxed text-[#475569]">
@@ -414,27 +508,82 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
                     </p>
                   </div>
 
-                  {/* Interactive Live 3D Match Preview */}
+                  {/* Interactive Real 3D Photo Reconstruction / Modular Fallback */}
                   <div className="flex flex-col rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-[#111827]">
-                        Live 3D Assembly Match
-                      </span>
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 rounded-md bg-[#E2E8F0]/70 p-0.5">
+                        {blueprint3d && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewTab('real3d')}
+                            className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                              previewTab === 'real3d'
+                                ? 'bg-white text-[#4F46E5] shadow-xs'
+                                : 'text-[#64748B] hover:text-[#111827]'
+                            }`}
+                          >
+                            Real 3D Mesh
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setPreviewTab('modular')}
+                          className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                            previewTab === 'modular' || !blueprint3d
+                              ? 'bg-white text-[#111827] shadow-xs'
+                              : 'text-[#64748B] hover:text-[#111827]'
+                          }`}
+                        >
+                          Modular Match
+                        </button>
+                      </div>
                       <span className="font-mono text-[11px] font-medium text-[#4F46E5] tabular-nums">
                         {Math.round(draft.confidence * 100)}% · {PLATFORMS[draft.platformId].code}
                       </span>
                     </div>
-                    <Mini3DBuildPreview
-                      platformId={draft.platformId}
-                      equipped={draft.equipped}
-                      globalFinish={draft.globalFinish}
-                      slotFinishes={draft.slotFinishes}
-                      caption={`${PLATFORMS[draft.platformId].code} · ${getFinishById(draft.globalFinish).shortName}`}
-                      className="h-44 w-full"
-                    />
-                    <p className="mt-2 text-[11px] text-[#64748B]">
-                      Updates live as you change platform or primary finish below.
-                    </p>
+                    {previewTab === 'real3d' && blueprint3d && primaryViewUrl ? (
+                      <Reconstructed3DPreview
+                        imageDataUrl={primaryViewUrl}
+                        viewImages={viewImages}
+                        blueprint={blueprint3d}
+                        detailPreset={detailPreset}
+                        reliefMultiplier={reliefMultiplier}
+                        className="h-44 w-full"
+                      />
+                    ) : (
+                      <Mini3DBuildPreview
+                        platformId={draft.platformId}
+                        equipped={draft.equipped}
+                        globalFinish={draft.globalFinish}
+                        slotFinishes={draft.slotFinishes}
+                        caption={`${PLATFORMS[draft.platformId].code} · ${getFinishById(draft.globalFinish).shortName}`}
+                        className="h-44 w-full"
+                      />
+                    )}
+                    {previewTab === 'real3d' && blueprint3d ? (
+                      <div className="mt-2 flex items-center justify-between gap-3">
+                        <label
+                          htmlFor="vault-img-relief"
+                          className="shrink-0 text-[10px] font-medium text-[#475569]"
+                        >
+                          3D Relief ({reliefMultiplier.toFixed(1)}x)
+                        </label>
+                        <input
+                          id="vault-img-relief"
+                          type="range"
+                          min={0.6}
+                          max={1.6}
+                          step={0.1}
+                          value={reliefMultiplier}
+                          onChange={(e) => setReliefMultiplier(Number(e.target.value))}
+                          className="h-1.5 flex-1 cursor-pointer accent-[#4F46E5]"
+                        />
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-[11px] text-[#64748B]">
+                        Updates live as you change platform or primary finish below.
+                      </p>
+                    )}
                   </div>
                 </div>
 

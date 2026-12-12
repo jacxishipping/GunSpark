@@ -1036,8 +1036,10 @@ export const SceneCanvas: React.FC = () => {
     const maxAniso = eng.renderer.capabilities.getMaxAnisotropy();
     void buildReconstructed3DModel({
       imageDataUrl: reconstructedModel.imageDataUrl,
+      viewImages: reconstructedModel.viewImages,
       blueprint: reconstructedModel.blueprint,
       detailPreset: reconstructedModel.detailPreset,
+      reliefMultiplier: reconstructedModel.reliefMultiplier,
       maxAnisotropy: Math.min(maxAniso, 8),
     })
       .then((built) => {

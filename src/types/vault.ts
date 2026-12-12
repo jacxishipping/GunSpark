@@ -1,4 +1,5 @@
 import type { SlotCategory } from './component';
+import type { ActiveReconstructedModel } from './image-to-3d';
 import type { FinishId, PlatformId } from './platform';
 
 export type VaultFirearmStatus = 'stored' | 'range-ready' | 'cleaning' | 'maintenance';
@@ -48,6 +49,7 @@ export interface VaultFirearm {
   notes?: string;
   isFavorite: boolean;
   thumbnailDataUrl?: string | null;
+  reconstructedModel?: ActiveReconstructedModel | null;
   platformId: PlatformId;
   globalFinish: FinishId;
   equipped: Record<SlotCategory, string | null>;
@@ -73,6 +75,7 @@ export interface VaultFirearmDraft {
   notes?: string;
   isFavorite?: boolean;
   thumbnailDataUrl?: string | null;
+  reconstructedModel?: ActiveReconstructedModel | null;
   platformId: PlatformId;
   globalFinish: FinishId;
   equipped: Record<SlotCategory, string | null>;

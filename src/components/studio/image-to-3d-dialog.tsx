@@ -9,13 +9,12 @@ import {
   Box,
   Check,
   Download,
-  ImagePlus,
+  FlipHorizontal2,
   Layers,
   Loader2,
   RotateCw,
   Scan,
   Sparkles,
-  Upload,
   X,
 } from 'lucide-react';
 import { CATALOG_COMPONENTS } from '../../lib/catalog/components';
@@ -29,6 +28,7 @@ import type {
   ActiveReconstructedModel,
   ImageTo3DBlueprint,
   ImageTo3DDetailPreset,
+  ReconstructedViewImage,
 } from '../../types/image-to-3d';
 import type { FinishDefinition } from '../../types/platform';
 import {
@@ -37,14 +37,24 @@ import {
   type BuiltReconstructedModel,
 } from '../three/image-to-3d-builder';
 import { detectSoftwareWebGL, isWebGLAvailable } from '../three/webgl-utils';
+import {
+  compressViewImagesForStorage,
+  MultiAnglePhotoUploader,
+  type UploadedAnglePhoto,
+} from '../ui/multi-angle-photo-uploader';
+import { useScanProgress, type ScanStage } from '../ui/photo-laser-scan-overlay';
+
+const STUDIO_3D_SCAN_STAGES: ScanStage[] = [
+  { threshold: 0, label: 'Cross-referencing multi-angle views...' },
+  { threshold: 28, label: 'Calibrating PBR material zones...' },
+  { threshold: 60, label: 'Sculpting volumetric 3D mesh...' },
+  { threshold: 84, label: 'Baking Front, Back & AO maps...' },
+];
 
 interface ImageTo3DDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
-
-const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const MAX_FILE_BYTES = 6 * 1024 * 1024;
 
 const PRESETS: Array<{
   id: ImageTo3DDetailPreset;
@@ -77,27 +87,6 @@ function slugifyFilename(name: string): string {
   return cleaned || 'studio-3d-model';
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error('Could not decode image file.'));
-      }
-    };
-    reader.onerror = () => reject(new Error('Failed to read image file.'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
-  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-  if (!match) return null;
-  return { mimeType: match[1], base64: match[2] };
-}
-
 export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenChange }) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -116,15 +105,18 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
   const audioVolume = usePreferencesStore((s) => s.audioVolume);
   const pushToast = usePreferencesStore((s) => s.pushToast);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewMountRef = useRef<HTMLDivElement | null>(null);
   const builtRef = useRef<BuiltReconstructedModel | null>(null);
+  const cameraControlsRef = useRef<{
+    camera: THREE.PerspectiveCamera;
+    controls: OrbitControls;
+    center: THREE.Vector3;
+  } | null>(null);
 
-  const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
-  const [imageName, setImageName] = useState<string>('');
+  const [photos, setPhotos] = useState<UploadedAnglePhoto[]>([]);
+  const [viewImages, setViewImages] = useState<ReconstructedViewImage[]>([]);
   const [detailPreset, setDetailPreset] = useState<ImageTo3DDetailPreset>('photoreal-studio');
   const [notes, setNotes] = useState('');
-  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [statusLabel, setStatusLabel] = useState('');
@@ -134,15 +126,24 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
 
   const [blueprint, setBlueprint] = useState<ImageTo3DBlueprint | null>(null);
   const [modelUsed, setModelUsed] = useState<string>('gemini-4-hydrogen');
+  const [reliefMultiplier, setReliefMultiplier] = useState<number>(1.0);
+  const [resculpting, setResculpting] = useState(false);
   const [builtStats, setBuiltStats] = useState<{
     triangleCount: number;
+    fusedViewCount: number;
+    hasDualSideTextures: boolean;
     albedoPreviewUrl: string;
+    reverseAlbedoPreviewUrl?: string;
     normalPreviewUrl: string;
     roughnessPreviewUrl: string;
+    metalnessPreviewUrl: string;
+    aoPreviewUrl: string;
   } | null>(null);
   const [builtVersion, setBuiltVersion] = useState(0);
   const [autoSpin, setAutoSpin] = useState(true);
   const [xrayPreview, setXrayPreview] = useState(false);
+  const [flippedSide, setFlippedSide] = useState(false);
+  const scan = useScanProgress(loading, STUDIO_3D_SCAN_STAGES);
 
   const autoSpinRef = useRef(autoSpin);
   autoSpinRef.current = autoSpin;
@@ -152,7 +153,6 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
 
   const requestPreviewRenderRef = useRef<(() => void) | null>(null);
 
-  // Cleanup built Three.js resources on unmount
   useEffect(() => {
     return () => {
       if (builtRef.current) {
@@ -162,7 +162,6 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
     };
   }, []);
 
-  // Sync X-Ray overlay visibility and spin state on preview mesh without rebuilding WebGL context
   useEffect(() => {
     if (builtRef.current) {
       builtRef.current.xrayEdgesGroup.visible = xrayPreview;
@@ -170,7 +169,6 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
     requestPreviewRenderRef.current?.();
   }, [xrayPreview, autoSpin, builtVersion]);
 
-  // Interactive Three.js studio preview canvas inside dialog
   useEffect(() => {
     const container = previewMountRef.current;
     const built = builtRef.current;
@@ -226,8 +224,8 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
     keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xe0e7ff, 0.9);
-    rimLight.position.set(-3.5, 2.8, -3.2);
+    const rimLight = new THREE.DirectionalLight(0xe0e7ff, 1.1);
+    rimLight.position.set(-3.5, 2.8, -3.6);
     scene.add(rimLight);
 
     const floorGeo = new THREE.PlaneGeometry(14, 14);
@@ -259,6 +257,8 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
     controls.autoRotate = !isSoftwareGl && autoSpinRef.current;
     controls.autoRotateSpeed = 1.8;
     controls.update();
+
+    cameraControlsRef.current = { camera, controls, center: center.clone() };
 
     let disposed = false;
     let frameId = 0;
@@ -337,6 +337,7 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
     return () => {
       disposed = true;
       requestPreviewRenderRef.current = null;
+      cameraControlsRef.current = null;
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       resizeObserver.disconnect();
@@ -357,68 +358,54 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
     };
   }, [open, builtVersion]);
 
-  const handleFile = async (file: File) => {
-    setError(null);
-    if (!ALLOWED_MIME_TYPES.has(file.type)) {
-      setError('Unsupported image format. Please upload a PNG, JPG, or WebP photograph.');
-      return;
+  const handlePhotosChange = (next: UploadedAnglePhoto[]) => {
+    setPhotos(next);
+    if (builtRef.current) {
+      builtRef.current.dispose();
+      builtRef.current = null;
     }
-    if (file.size > MAX_FILE_BYTES) {
-      setError('Image is too large. Maximum file size is 6 MB.');
-      return;
-    }
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setImageDataUrl(dataUrl);
-      setImageName(file.name);
-      // Clear previous reconstruction when a new photo is loaded
-      if (builtRef.current) {
-        builtRef.current.dispose();
-        builtRef.current = null;
-      }
-      setBlueprint(null);
-      setBuiltStats(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load image.');
-    }
+    setBlueprint(null);
+    setBuiltStats(null);
+    setViewImages([]);
   };
 
-  const handleFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (file) {
-      await handleFile(file);
-    }
-  };
-
-  const handleDropFile = async (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDraggingFile(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      await handleFile(file);
-    }
+  const handleFlipCameraSide = () => {
+    const camRig = cameraControlsRef.current;
+    if (!camRig) return;
+    setAutoSpin(false);
+    const nextFlipped = !flippedSide;
+    setFlippedSide(nextFlipped);
+    camRig.camera.position.set(
+      nextFlipped ? -1.4 : 1.4,
+      1.35,
+      nextFlipped ? -3.4 : 3.4
+    );
+    camRig.controls.target.copy(camRig.center);
+    camRig.controls.update();
+    requestPreviewRenderRef.current?.();
   };
 
   const handleGenerate = async () => {
-    if (!imageDataUrl) return;
-    const parsed = parseDataUrl(imageDataUrl);
-    if (!parsed) {
-      setError('Could not encode image data. Please upload a PNG, JPG, or WebP file.');
-      return;
-    }
+    if (photos.length === 0) return;
 
     setLoading(true);
     setError(null);
-    setStatusLabel('Analyzing silhouette, depth & PBR materials with Gemini 4 Vision...');
+    setStatusLabel(
+      photos.length > 1
+        ? `Analyzing ${photos.length} angle photos together with Gemini 4 Vision...`
+        : 'Analyzing silhouette, depth & PBR materials with Gemini 4 Vision...'
+    );
 
     try {
       const res = await fetch('/api/ai/image-to-3d', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          imageBase64: parsed.base64,
-          mimeType: parsed.mimeType,
+          images: photos.map((p) => ({
+            imageBase64: p.base64,
+            mimeType: p.mimeType,
+            viewAngle: p.viewAngle,
+          })),
           detailPreset,
           notes: notes.trim() || undefined,
         }),
@@ -434,31 +421,52 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
         throw new Error(payload.error || '3D reconstruction request failed.');
       }
 
-      setStatusLabel('Sculpting volumetric 3D mesh & baking Albedo / Normal / Roughness PBR maps...');
+      setStatusLabel(
+        photos.length > 1
+          ? `Fusing ${photos.length} views & baking dual-side PBR maps...`
+          : 'Sculpting volumetric 3D mesh & baking 5 PBR maps...'
+      );
+
+      const compressedViews = await compressViewImagesForStorage(photos, 820);
+      const primaryIdx =
+        typeof payload.blueprint.primaryViewIndex === 'number' &&
+        payload.blueprint.primaryViewIndex >= 0 &&
+        payload.blueprint.primaryViewIndex < compressedViews.length
+          ? payload.blueprint.primaryViewIndex
+          : 0;
+      const primaryUrl = compressedViews[primaryIdx]?.dataUrl ?? photos[0].dataUrl;
 
       const built = await buildReconstructed3DModel({
-        imageDataUrl,
+        imageDataUrl: primaryUrl,
+        viewImages: compressedViews,
         blueprint: payload.blueprint,
         detailPreset,
+        reliefMultiplier,
       });
 
       if (builtRef.current) {
         builtRef.current.dispose();
       }
       builtRef.current = built;
+      setViewImages(compressedViews);
       setBlueprint(payload.blueprint);
       setModelUsed(payload.model || 'gemini-4-hydrogen');
       setBuiltStats({
         triangleCount: built.triangleCount,
+        fusedViewCount: built.fusedViewCount,
+        hasDualSideTextures: built.hasDualSideTextures,
         albedoPreviewUrl: built.albedoPreviewUrl,
+        reverseAlbedoPreviewUrl: built.reverseAlbedoPreviewUrl,
         normalPreviewUrl: built.normalPreviewUrl,
         roughnessPreviewUrl: built.roughnessPreviewUrl,
+        metalnessPreviewUrl: built.metalnessPreviewUrl,
+        aoPreviewUrl: built.aoPreviewUrl,
       });
       setBuiltVersion((v) => v + 1);
       studioAudio.playEquipClick(audioEnabled, audioVolume);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Unable to reconstruct 3D model from this image.'
+        err instanceof Error ? err.message : 'Unable to reconstruct 3D model from these images.'
       );
     } finally {
       setLoading(false);
@@ -466,13 +474,55 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
     }
   };
 
+  const handleResculptRelief = async (nextRelief: number) => {
+    setReliefMultiplier(nextRelief);
+    if (photos.length === 0 || !blueprint || loading || resculpting) return;
+    setResculpting(true);
+    try {
+      const views = viewImages.length > 0 ? viewImages : await compressViewImagesForStorage(photos, 820);
+      const primaryUrl = views[blueprint.primaryViewIndex ?? 0]?.dataUrl ?? photos[0].dataUrl;
+      const built = await buildReconstructed3DModel({
+        imageDataUrl: primaryUrl,
+        viewImages: views,
+        blueprint,
+        detailPreset,
+        reliefMultiplier: nextRelief,
+      });
+      if (builtRef.current) {
+        builtRef.current.dispose();
+      }
+      builtRef.current = built;
+      setBuiltStats({
+        triangleCount: built.triangleCount,
+        fusedViewCount: built.fusedViewCount,
+        hasDualSideTextures: built.hasDualSideTextures,
+        albedoPreviewUrl: built.albedoPreviewUrl,
+        reverseAlbedoPreviewUrl: built.reverseAlbedoPreviewUrl,
+        normalPreviewUrl: built.normalPreviewUrl,
+        roughnessPreviewUrl: built.roughnessPreviewUrl,
+        metalnessPreviewUrl: built.metalnessPreviewUrl,
+        aoPreviewUrl: built.aoPreviewUrl,
+      });
+      setBuiltVersion((v) => v + 1);
+    } finally {
+      setResculpting(false);
+    }
+  };
+
   const handleMountInStudio = () => {
-    if (!blueprint || !imageDataUrl) return;
+    if (!blueprint || photos.length === 0) return;
+    const views =
+      viewImages.length > 0
+        ? viewImages
+        : photos.map((p) => ({ dataUrl: p.dataUrl, viewAngle: p.viewAngle }));
+    const primaryUrl = views[blueprint.primaryViewIndex ?? 0]?.dataUrl ?? photos[0].dataUrl;
     const activeModel: ActiveReconstructedModel = {
       id: `recon-${Date.now().toString(36)}`,
       title: blueprint.title,
-      imageDataUrl,
+      imageDataUrl: primaryUrl,
+      viewImages: views,
       detailPreset,
+      reliefMultiplier,
       blueprint,
       modelUsed,
       createdAt: new Date().toISOString(),
@@ -481,7 +531,10 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
     studioAudio.playEquipClick(audioEnabled, audioVolume);
     pushToast({
       title: `Mounted ${blueprint.title}`,
-      description: 'Inspect in 3D Studio, toggle X-Ray / CAD callouts, or export .GLB anytime.',
+      description:
+        views.length > 1
+          ? `Fused ${views.length} angles in 3D Studio. Orbit 360°, toggle X-Ray, or export .GLB.`
+          : 'Inspect in 3D Studio, toggle X-Ray / CAD callouts, or export .GLB anytime.',
       tone: 'success',
     });
     onOpenChange(false);
@@ -523,7 +576,6 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
       await saveCustomFinish(customFinish);
       setGlobalFinish(customFinishId);
 
-      // Equip matching compatible modular parts from detected features
       const compat = CATALOG_COMPONENTS.filter((c) => c.compatiblePlatforms.includes(targetPlatform));
       const findMatch = (category: string, matcher: (name: string) => boolean) =>
         compat.find((c) => c.category === category && matcher(`${c.name} ${c.description}`.toLowerCase()));
@@ -583,7 +635,7 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
       URL.revokeObjectURL(url);
       pushToast({
         title: 'Exported .GLB 3D model',
-        description: `Saved ${slugifyFilename(blueprint.title)}.glb with embedded PBR textures.`,
+        description: `Saved ${slugifyFilename(blueprint.title)}.glb with embedded multi-view PBR textures.`,
         tone: 'success',
       });
     } catch (err) {
@@ -610,6 +662,19 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
       ].filter((x): x is string => Boolean(x))
     : [];
 
+  const textureTiles = builtStats
+    ? [
+        { label: 'Front', url: builtStats.albedoPreviewUrl },
+        ...(builtStats.reverseAlbedoPreviewUrl
+          ? [{ label: 'Back (-Z)', url: builtStats.reverseAlbedoPreviewUrl }]
+          : []),
+        { label: 'Normal', url: builtStats.normalPreviewUrl },
+        { label: 'Rough', url: builtStats.roughnessPreviewUrl },
+        { label: 'Metal', url: builtStats.metalnessPreviewUrl },
+        { label: 'AO', url: builtStats.aoPreviewUrl },
+      ]
+    : [];
+
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
@@ -623,10 +688,10 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
               </div>
               <div>
                 <Dialog.Title className="text-sm font-semibold text-[#111827]">
-                  Image to Realistic 3D Studio
+                  Multi-Image to Realistic 3D Studio
                 </Dialog.Title>
                 <Dialog.Description className="text-xs text-[#64748B]">
-                  Gemini 4 Vision spatial blueprint + photogrammetric volumetric 3D sculptor &amp; PBR map baker
+                  Upload 1–4 angle photos for multi-view Gemini 4 Vision spatial fusion &amp; dual-sided PBR 3D mesh sculpting
                 </Dialog.Description>
               </div>
             </div>
@@ -643,78 +708,19 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
 
           {/* Two-column body */}
           <div className="studio-scroll grid flex-1 grid-cols-1 divide-y divide-[#E5E7EB] overflow-y-auto lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-            {/* Left column: Photo upload & reconstruction controls */}
-            <div className="flex flex-col gap-4 p-5 lg:col-span-5">
-              {/* Upload dropzone */}
-              <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-semibold text-[#111827]">
-                    Reference Photograph
-                  </label>
-                  {imageName && (
-                    <span className="max-w-[180px] truncate text-[11px] text-[#64748B]">
-                      {imageName}
-                    </span>
-                  )}
-                </div>
-
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDraggingFile(true);
-                  }}
-                  onDragLeave={() => setIsDraggingFile(false)}
-                  onDrop={handleDropFile}
-                  onClick={() => fileInputRef.current?.click()}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      fileInputRef.current?.click();
-                    }
-                  }}
-                  className={`relative flex min-h-[172px] cursor-pointer flex-col items-center justify-center overflow-hidden rounded-xl border-2 border-dashed p-3 text-center transition-colors ${
-                    isDraggingFile
-                      ? 'border-[#6366F1] bg-[#EEF2FF]/60'
-                      : 'border-[#CBD5E1] bg-[#F8FAFC] hover:border-[#6366F1] hover:bg-[#F8FAFC]'
-                  }`}
-                >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={handleFileInput}
-                    className="hidden"
-                  />
-
-                  {imageDataUrl ? (
-                    <div className="relative flex w-full flex-col items-center">
-                      <img
-                        src={imageDataUrl}
-                        alt="Uploaded reference subject"
-                        className="max-h-40 w-auto rounded-lg object-contain"
-                      />
-                      <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5]">
-                        <Upload className="h-3 w-3" />
-                        Replace photo
-                      </span>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#4F46E5] shadow-xs ring-1 ring-[#E5E7EB]">
-                        <ImagePlus className="h-5 w-5" />
-                      </div>
-                      <p className="mt-2.5 text-xs font-semibold text-[#111827]">
-                        Drop a product photo or click to browse
-                      </p>
-                      <p className="mt-1 text-[11px] text-[#64748B]">
-                        Clean side-profile photos on plain backgrounds yield the sharpest 3D bevels (PNG, JPG, WebP up to 6 MB)
-                      </p>
-                    </>
-                  )}
-                </div>
-              </div>
+            {/* Left column: Multi-photo upload & reconstruction controls */}
+            <aside className="flex flex-col gap-4 p-5 lg:col-span-5">
+              <MultiAnglePhotoUploader
+                photos={photos}
+                onChange={handlePhotosChange}
+                onError={setError}
+                scanning={loading}
+                scanProgress={scan.progress}
+                scanStageLabel={scan.stageLabel}
+                compact
+                showAlignmentGuide
+                helperText="Select or drop multiple Side, Opposite Side, Top, and Front angle photos together for true 360° 3D geometry & dual-sided PBR textures."
+              />
 
               {/* Detail preset selector */}
               <div>
@@ -760,7 +766,7 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
                   value={notes}
                   maxLength={240}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="e.g. Satin nitride slide, matte stippled frame, gold barrel"
+                  placeholder="e.g. Satin nitride slide, opposite ejection port, optic cut"
                   className="w-full rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] px-3 py-2 text-xs text-[#111827] placeholder-[#94A3B8] focus:border-[#6366F1] focus:bg-white focus:outline-none"
                 />
               </div>
@@ -768,19 +774,21 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
               {/* Generate CTA */}
               <button
                 type="button"
-                disabled={!imageDataUrl || loading}
+                disabled={photos.length === 0 || loading}
                 onClick={handleGenerate}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#4F46E5] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#4338CA] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {loading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Reconstructing 3D Mesh...
+                    Fusing {photos.length} View{photos.length === 1 ? '' : 's'} into 3D...
                   </>
                 ) : (
                   <>
                     <Sparkles className="h-4 w-4" />
-                    Generate Realistic 3D Model
+                    {photos.length > 1
+                      ? `Generate 3D from ${photos.length} Images`
+                      : 'Generate Realistic 3D Model'}
                   </>
                 )}
               </button>
@@ -799,14 +807,12 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
               {/* Engine note */}
               <div className="mt-auto rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] p-2.5 text-[11px] leading-relaxed text-[#64748B]">
                 Powered by <span className="font-medium text-[#111827]">Gemini 4 Vision</span> +
-                client-side Photogrammetric Volumetric PBR Sculptor (Albedo, Tangent Normal &amp;
-                Roughness baking). Multi-view Nano Banana 3 image synthesis requires a paid API key.
+                Multi-View Photogrammetric Volumetric PBR Sculptor (independent front/back side projection, Z-profile contouring &amp; 5-map PBR baking).
               </div>
-            </div>
+            </aside>
 
             {/* Right column: Live 3D Preview + PBR Maps + Blueprint details */}
             <div className="flex flex-col gap-4 bg-[#F8FAFC]/50 p-5 lg:col-span-7">
-              {/* Interactive 3D Viewport */}
               <div className="relative overflow-hidden rounded-xl border border-[#E5E7EB] bg-[#F4F6FA]">
                 <div
                   ref={previewMountRef}
@@ -820,11 +826,11 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
                       <Box className="h-5 w-5" />
                     </div>
                     <p className="mt-3 text-xs font-semibold text-[#111827]">
-                      3D Reconstruction Preview
+                      Multi-View 3D Reconstruction Preview
                     </p>
                     <p className="mt-1 max-w-xs text-[11px] text-[#64748B]">
-                      Upload a photo and generate to inspect your watertight beveled 3D model, PBR
-                      maps, and sculpted accents here.
+                      Upload 1 to 4 angle photos and generate to inspect your dual-sided 3D mesh,
+                      width profile, and baked PBR maps.
                     </p>
                   </div>
                 )}
@@ -833,7 +839,7 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
                   <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/85 p-6 text-center">
                     <Loader2 className="h-6 w-6 animate-spin text-[#4F46E5]" />
                     <p className="mt-2.5 text-xs font-semibold text-[#111827]">
-                      Building Photorealistic 3D Geometry
+                      Building Multi-Angle Photorealistic 3D Mesh
                     </p>
                     <p className="mt-1 max-w-xs text-[11px] text-[#64748B]">{statusLabel}</p>
                   </div>
@@ -841,15 +847,27 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
 
                 {builtStats && blueprint && (
                   <>
-                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                    <div className="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5">
                       <span className="rounded-md border border-[#E5E7EB] bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-[#111827] shadow-xs tabular-nums">
                         {builtStats.triangleCount.toLocaleString()} tris
+                      </span>
+                      <span className="rounded-md border border-[#C7D2FE] bg-[#EEF2FF] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#4338CA] shadow-xs tabular-nums">
+                        {builtStats.fusedViewCount} view{builtStats.fusedViewCount === 1 ? '' : 's'}
+                        {builtStats.hasDualSideTextures ? ' · 2-side UV' : ''}
                       </span>
                       <span className="rounded-md border border-[#E5E7EB] bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-[#4F46E5] shadow-xs tabular-nums">
                         {Math.round(blueprint.confidence * 100)}% conf
                       </span>
                     </div>
                     <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleFlipCameraSide}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#E5E7EB] bg-white px-2 py-1 text-[10px] font-medium text-[#475569] shadow-xs transition-colors hover:text-[#111827]"
+                      >
+                        <FlipHorizontal2 className="h-3 w-3" />
+                        Flip
+                      </button>
                       <button
                         type="button"
                         onClick={() => setXrayPreview((v) => !v)}
@@ -879,7 +897,6 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
                 )}
               </div>
 
-              {/* Blueprint details & baked PBR maps */}
               {blueprint && builtStats && (
                 <div className="space-y-3.5">
                   {/* Title & summary */}
@@ -901,6 +918,12 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
                     <p className="mt-2 text-[11px] leading-relaxed text-[#475569]">
                       {blueprint.summary}
                     </p>
+                    {blueprint.multiViewNotes && (
+                      <p className="mt-1.5 rounded-md bg-[#EEF2FF]/60 px-2.5 py-1.5 text-[11px] text-[#3730A3]">
+                        <span className="font-semibold">Multi-View Fusion:</span>{' '}
+                        {blueprint.multiViewNotes}
+                      </p>
+                    )}
 
                     {(activeFeatures.length > 0 || blueprint.markings.length > 0) && (
                       <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-[#F1F5F9] pt-2.5">
@@ -926,29 +949,55 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
 
                   {/* Baked PBR Maps + Extracted Material Swatches */}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="rounded-xl border border-[#E5E7EB] bg-white p-3">
-                      <p className="mb-2 text-[11px] font-semibold text-[#111827]">
-                        Baked PBR Texture Maps
-                      </p>
-                      <div className="grid grid-cols-3 gap-2">
-                        {[
-                          { label: 'Albedo', url: builtStats.albedoPreviewUrl },
-                          { label: 'Normal', url: builtStats.normalPreviewUrl },
-                          { label: 'Roughness', url: builtStats.roughnessPreviewUrl },
-                        ].map((map) => (
+                    <div className="space-y-3 rounded-xl border border-[#E5E7EB] bg-white p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[11px] font-semibold text-[#111827]">
+                          Baked PBR Maps ({textureTiles.length})
+                        </p>
+                        <span className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                          {resculpting ? 'Sculpting...' : `${reliefMultiplier.toFixed(1)}x relief`}
+                        </span>
+                      </div>
+                      <div
+                        className={`grid gap-1.5 ${
+                          textureTiles.length >= 6 ? 'grid-cols-6' : 'grid-cols-5'
+                        }`}
+                      >
+                        {textureTiles.map((map) => (
                           <div key={map.label} className="text-center">
                             <div className="overflow-hidden rounded-md border border-[#E5E7EB] bg-[#F8FAFC]">
                               <img
                                 src={map.url}
                                 alt={`${map.label} PBR map`}
-                                className="h-14 w-full object-contain"
+                                className="h-12 w-full object-contain"
                               />
                             </div>
-                            <span className="mt-1 block text-[10px] font-medium text-[#64748B]">
+                            <span className="mt-1 block truncate text-[9px] font-medium text-[#64748B]">
                               {map.label}
                             </span>
                           </div>
                         ))}
+                      </div>
+                      <div className="border-t border-[#F1F5F9] pt-2">
+                        <div className="mb-1 flex items-center justify-between text-[10px]">
+                          <label htmlFor="img3d-relief-slider" className="font-medium text-[#111827]">
+                            Surface Relief &amp; Normal Depth
+                          </label>
+                          <span className="font-mono text-[#4F46E5] tabular-nums">
+                            {reliefMultiplier.toFixed(1)}x
+                          </span>
+                        </div>
+                        <input
+                          id="img3d-relief-slider"
+                          type="range"
+                          min={0.6}
+                          max={1.6}
+                          step={0.1}
+                          value={reliefMultiplier}
+                          disabled={resculpting || loading}
+                          onChange={(e) => void handleResculptRelief(Number(e.target.value))}
+                          className="h-1.5 w-full cursor-pointer accent-[#4F46E5]"
+                        />
                       </div>
                     </div>
 
@@ -996,7 +1045,7 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
             <span className="text-[11px] text-[#64748B]">
               {blueprint
                 ? `Ready to mount in Studio viewport or export binary .GLB (${modelUsed})`
-                : 'Upload a photograph to begin 3D reconstruction'}
+                : 'Upload 1 to 4 angle photographs to begin multi-view 3D reconstruction'}
             </span>
             <div className="flex flex-wrap items-center gap-2">
               <button

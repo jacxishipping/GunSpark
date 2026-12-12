@@ -7,6 +7,10 @@ import { PLATFORMS } from '../../lib/catalog/platforms';
 import { usePreferencesStore } from '../../stores/preferences-store';
 import { VAULT_STATUS_LABELS, type VaultFirearm } from '../../types/vault';
 import { StudioMaterialPool } from '../three/material-pool';
+import {
+  buildReconstructed3DModel,
+  type BuiltReconstructedModel,
+} from '../three/image-to-3d-builder';
 import { buildPlatformModel } from '../three/model-factory';
 import {
   detectSoftwareWebGL,
@@ -25,6 +29,8 @@ interface RackEntry {
   firearm: VaultFirearm;
   pivot: THREE.Group;
   pool: StudioMaterialPool;
+  reconstructedBuilt: BuiltReconstructedModel | null;
+  modularRoot: THREE.Group | null;
   rackPos: THREE.Vector3;
   rackRot: THREE.Euler;
   rackScale: number;
@@ -257,14 +263,58 @@ export const Vault3DSafeCanvas: React.FC<Vault3DSafeCanvasProps> = ({
       pivot.scale.setScalar(rackScale);
       scene.add(pivot);
 
-      entries.push({
+      const entry: RackEntry = {
         firearm: item,
         pivot,
         pool,
+        reconstructedBuilt: null,
+        modularRoot: built.root,
         rackPos,
         rackRot,
         rackScale,
-      });
+      };
+      entries.push(entry);
+
+      if (item.reconstructedModel) {
+        const recon = item.reconstructedModel;
+        void buildReconstructed3DModel({
+          imageDataUrl: recon.imageDataUrl,
+          viewImages: recon.viewImages,
+          blueprint: recon.blueprint,
+          detailPreset: recon.detailPreset,
+          reliefMultiplier: recon.reliefMultiplier,
+          maxAnisotropy: Math.min(renderer.capabilities.getMaxAnisotropy(), 4),
+        })
+          .then((reconBuilt) => {
+            if (disposed) {
+              reconBuilt.dispose();
+              return;
+            }
+            // Remove temporary modular placeholder and swap in real 3D photo mesh
+            if (entry.modularRoot) {
+              pivot.remove(entry.modularRoot);
+              for (let i = pickTargets.length - 1; i >= 0; i--) {
+                if (pickTargets[i].userData.vaultFirearmId === item.id) {
+                  pickTargets.splice(i, 1);
+                }
+              }
+              disposeObject3D(entry.modularRoot, pool.getProtectedMaterialSet());
+              entry.modularRoot = null;
+            }
+            reconBuilt.root.traverse((obj) => {
+              obj.userData.vaultFirearmId = item.id;
+              obj.userData.vaultFirearmName = item.nickname;
+              if ((obj as THREE.Mesh).isMesh) {
+                pickTargets.push(obj);
+              }
+            });
+            pivot.add(reconBuilt.root);
+            entry.reconstructedBuilt = reconBuilt;
+          })
+          .catch(() => {
+            // Keep modular fallback on rack if image texture cannot decode
+          });
+      }
     });
 
     scene.add(safeGroup);
@@ -421,6 +471,10 @@ export const Vault3DSafeCanvas: React.FC<Vault3DSafeCanvasProps> = ({
       canvas.removeEventListener('pointerup', onPointerUp);
       controls.dispose();
       for (const e of entries) {
+        if (e.reconstructedBuilt) {
+          e.pivot.remove(e.reconstructedBuilt.root);
+          e.reconstructedBuilt.dispose();
+        }
         disposeObject3D(e.pivot, e.pool.getProtectedMaterialSet());
         e.pool.dispose();
       }

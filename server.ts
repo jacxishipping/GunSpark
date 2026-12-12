@@ -91,7 +91,9 @@ const smartSearchRequestSchema = z.object({
 
 const ALLOWED_IMAGE_TO_3D_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
-const imageTo3DRequestSchema = z.object({
+const imageAngleEnum = z.enum(['primary-side', 'opposite-side', 'top-profile', 'front-detail']);
+
+const singleImageItemSchema = z.object({
   imageBase64: z
     .string()
     .min(128, 'Image payload is too small.')
@@ -100,36 +102,45 @@ const imageTo3DRequestSchema = z.object({
   mimeType: z
     .string()
     .refine((m) => ALLOWED_IMAGE_TO_3D_MIMES.has(m), 'Upload a PNG, JPEG, or WebP image.'),
-  detailPreset: z
-    .enum(['photoreal-studio', 'high-relief', 'modular-cad'])
-    .default('photoreal-studio'),
-  notes: z.string().trim().max(300).optional(),
+  viewAngle: imageAngleEnum.optional(),
 });
 
-const vaultFromImageRequestSchema = z.object({
-  imageBase64: z
-    .string()
-    .min(128, 'Image payload is too small.')
-    .max(8_000_000, 'Image exceeds the 6MB upload limit.')
-    .regex(/^[A-Za-z0-9+/=\s]+$/, 'Invalid base64 image encoding.'),
-  mimeType: z
-    .string()
-    .refine((m) => ALLOWED_IMAGE_TO_3D_MIMES.has(m), 'Upload a PNG, JPEG, or WebP image.'),
-  notes: z.string().trim().max(300).optional(),
-});
+const imageTo3DRequestSchema = z
+  .object({
+    imageBase64: singleImageItemSchema.shape.imageBase64.optional(),
+    mimeType: singleImageItemSchema.shape.mimeType.optional(),
+    images: z.array(singleImageItemSchema).min(1).max(4).optional(),
+    detailPreset: z
+      .enum(['photoreal-studio', 'high-relief', 'modular-cad'])
+      .default('photoreal-studio'),
+    notes: z.string().trim().max(300).optional(),
+  })
+  .refine((d) => (d.images && d.images.length > 0) || (d.imageBase64 && d.mimeType), {
+    message: 'Upload 1 to 4 PNG, JPEG, or WebP images.',
+  });
 
-const catalogFromImageRequestSchema = z.object({
-  imageBase64: z
-    .string()
-    .min(128, 'Image payload is too small.')
-    .max(8_000_000, 'Image exceeds the 6MB upload limit.')
-    .regex(/^[A-Za-z0-9+/=\s]+$/, 'Invalid base64 image encoding.'),
-  mimeType: z
-    .string()
-    .refine((m) => ALLOWED_IMAGE_TO_3D_MIMES.has(m), 'Upload a PNG, JPEG, or WebP image.'),
-  mode: z.enum(['single', 'breakdown']).default('breakdown'),
-  notes: z.string().trim().max(300).optional(),
-});
+const vaultFromImageRequestSchema = z
+  .object({
+    imageBase64: singleImageItemSchema.shape.imageBase64.optional(),
+    mimeType: singleImageItemSchema.shape.mimeType.optional(),
+    images: z.array(singleImageItemSchema).min(1).max(4).optional(),
+    notes: z.string().trim().max(300).optional(),
+  })
+  .refine((d) => (d.images && d.images.length > 0) || (d.imageBase64 && d.mimeType), {
+    message: 'Upload 1 to 4 PNG, JPEG, or WebP images.',
+  });
+
+const catalogFromImageRequestSchema = z
+  .object({
+    imageBase64: singleImageItemSchema.shape.imageBase64.optional(),
+    mimeType: singleImageItemSchema.shape.mimeType.optional(),
+    images: z.array(singleImageItemSchema).min(1).max(4).optional(),
+    mode: z.enum(['single', 'breakdown']).default('breakdown'),
+    notes: z.string().trim().max(300).optional(),
+  })
+  .refine((d) => (d.images && d.images.length > 0) || (d.imageBase64 && d.mimeType), {
+    message: 'Upload 1 to 4 PNG, JPEG, or WebP images.',
+  });
 
 const catalogImportRequestSchema = z.object({
   components: z.array(customComponentSchema).min(1).max(100),
@@ -244,6 +255,35 @@ const vaultFirearmPayloadSchema = z.object({
     .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/, 'Invalid thumbnail image format.')
     .nullable()
     .optional(),
+  reconstructedModel: z
+    .object({
+      id: z.string().min(1).max(80),
+      title: z.string().min(1).max(90),
+      imageDataUrl: z
+        .string()
+        .max(2_800_000)
+        .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/),
+      viewImages: z
+        .array(
+          z.object({
+            dataUrl: z
+              .string()
+              .max(2_800_000)
+              .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/),
+            viewAngle: imageAngleEnum,
+            label: z.string().max(48).optional(),
+          })
+        )
+        .max(4)
+        .optional(),
+      detailPreset: z.enum(['photoreal-studio', 'high-relief', 'modular-cad']),
+      reliefMultiplier: z.number().finite().min(0.4).max(2.0).optional(),
+      blueprint: z.record(z.string(), z.unknown()),
+      modelUsed: z.string().min(1).max(80),
+      createdAt: z.string().max(48),
+    })
+    .nullable()
+    .optional(),
   platformId: z.enum(['compact', 'fullsize', 'micro', 'rimfire']),
   globalFinish: z.string().min(1).max(64),
   equipped: z.record(z.string(), z.string().nullable()),
@@ -291,7 +331,7 @@ const vaultMaintenancePayloadSchema = z.object({
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '24mb' }));
 
   // =========================================================================
   // 1. Smart Semantic & Multimodal Search (gemini-embedding-2, server-side)
@@ -331,8 +371,13 @@ async function startServer() {
 
     try {
       const result = await analyzeImageFor3DReconstruction({
-        imageBase64: parsed.data.imageBase64.replace(/\s+/g, ''),
+        imageBase64: parsed.data.imageBase64?.replace(/\s+/g, ''),
         mimeType: parsed.data.mimeType,
+        images: parsed.data.images?.map((img) => ({
+          imageBase64: img.imageBase64.replace(/\s+/g, ''),
+          mimeType: img.mimeType,
+          viewAngle: img.viewAngle,
+        })),
         detailPreset: parsed.data.detailPreset,
         notes: parsed.data.notes,
       });
@@ -340,7 +385,7 @@ async function startServer() {
     } catch (error: unknown) {
       console.error('Image-to-3D analysis error:', error);
       res.status(502).json({
-        error: 'Unable to analyze this image right now. Please try another photo or try again shortly.',
+        error: 'Unable to analyze these images right now. Please try another photo set or try again shortly.',
       });
     }
   });
@@ -386,8 +431,13 @@ async function startServer() {
 
     try {
       const result = await generateVaultFirearmFromImage({
-        imageBase64: parsed.data.imageBase64.replace(/\s+/g, ''),
+        imageBase64: parsed.data.imageBase64?.replace(/\s+/g, ''),
         mimeType: parsed.data.mimeType,
+        images: parsed.data.images?.map((img) => ({
+          imageBase64: img.imageBase64.replace(/\s+/g, ''),
+          mimeType: img.mimeType,
+          viewAngle: img.viewAngle,
+        })),
         notes: parsed.data.notes,
       });
       res.json(result);
@@ -396,27 +446,32 @@ async function startServer() {
       const message =
         error instanceof Error
           ? error.message
-          : 'Unable to identify a firearm from that image right now.';
+          : 'Unable to identify a firearm from those photos right now.';
       res.status(502).json({ error: message });
     }
   });
 
   // =========================================================================
-  // 1e. Generate Catalog Component(s) from Image (gemini-4-hydrogen)
+  // 1e. Generate Catalog Component(s) from Image(s) (gemini-4-hydrogen)
   // =========================================================================
   app.post('/api/ai/catalog-from-image', async (req, res) => {
     const parsed = catalogFromImageRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
-        error: 'Please upload a valid PNG, JPEG, or WebP photo under 6MB.',
+        error: 'Please upload 1 to 4 valid PNG, JPEG, or WebP photos under 6MB each.',
       });
       return;
     }
 
     try {
       const result = await generateCatalogComponentsFromImage({
-        imageBase64: parsed.data.imageBase64.replace(/\s+/g, ''),
+        imageBase64: parsed.data.imageBase64?.replace(/\s+/g, ''),
         mimeType: parsed.data.mimeType,
+        images: parsed.data.images?.map((img) => ({
+          imageBase64: img.imageBase64.replace(/\s+/g, ''),
+          mimeType: img.mimeType,
+          viewAngle: img.viewAngle,
+        })),
         mode: parsed.data.mode,
         notes: parsed.data.notes,
       });
@@ -426,7 +481,7 @@ async function startServer() {
       const message =
         error instanceof Error
           ? error.message
-          : 'Unable to generate components from that image right now.';
+          : 'Unable to generate components from those images right now.';
       res.status(502).json({ error: message });
     }
   });

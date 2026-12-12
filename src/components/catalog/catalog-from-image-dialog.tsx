@@ -1,11 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   AlertCircle,
+  Box,
   Check,
   ExternalLink,
-  ImagePlus,
   Layers,
   Loader2,
   PackagePlus,
@@ -15,7 +15,11 @@ import {
 } from 'lucide-react';
 import { FINISH_LIST } from '../../lib/catalog/finishes';
 import { PLATFORMS } from '../../lib/catalog/platforms';
-import { DEFAULT_VARIANT_BY_SLOT, VALID_VARIANTS_BY_SLOT } from '../../lib/catalog/import-catalog';
+import {
+  DEFAULT_VARIANT_BY_SLOT,
+  MAX_MODEL_DATA_URL_LENGTH,
+  VALID_VARIANTS_BY_SLOT,
+} from '../../lib/catalog/import-catalog';
 import { useCatalogStore } from '../../stores/catalog-store';
 import { useCustomizationStore } from '../../stores/customization-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
@@ -27,27 +31,40 @@ import {
   type GeometryVariant,
   type SlotCategory,
 } from '../../types/component';
+import type { ImageTo3DBlueprint, ReconstructedViewImage } from '../../types/image-to-3d';
 import type { FinishId, PlatformId } from '../../types/platform';
+import {
+  buildReconstructed3DModel,
+  exportGroupToGlbDataUrl,
+} from '../three/image-to-3d-builder';
 import { Mini3DBuildPreview } from '../three/mini-3d-preview';
+import { Reconstructed3DPreview } from '../three/reconstructed-3d-preview';
+import {
+  compressViewImagesForStorage,
+  MultiAnglePhotoUploader,
+  type UploadedAnglePhoto,
+} from '../ui/multi-angle-photo-uploader';
+import { useScanProgress, type ScanStage } from '../ui/photo-laser-scan-overlay';
+
+const CATALOG_SCAN_STAGES: ScanStage[] = [
+  { threshold: 0, label: 'Scanning multi-angle silhouettes...' },
+  { threshold: 25, label: 'Isolating modular slots & geometry...' },
+  { threshold: 56, label: 'Sculpting PBR finish & 3D mesh...' },
+  { threshold: 82, label: 'Generating catalog specs...' },
+];
 
 interface CatalogFromImageDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
-const ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const MAX_UPLOAD_BYTES = 6 * 1024 * 1024;
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('Could not read selected image.'));
-    };
-    reader.onerror = () => reject(new Error('Failed to load image file.'));
-    reader.readAsDataURL(file);
-  });
+function slugifyFileName(text: string): string {
+  const base = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return base || 'custom-component';
 }
 
 export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
@@ -63,14 +80,10 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
   const clearReconstructedModel = useViewportStore((s) => s.clearReconstructedModel);
   const pushToast = usePreferencesStore((s) => s.pushToast);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
   const [mode, setMode] = useState<'breakdown' | 'single'>('breakdown');
-  const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
-  const [imageBase64, setImageBase64] = useState<string | null>(null);
-  const [mimeType, setMimeType] = useState<string>('image/jpeg');
+  const [photos, setPhotos] = useState<UploadedAnglePhoto[]>([]);
+  const [viewImages, setViewImages] = useState<ReconstructedViewImage[]>([]);
   const [notes, setNotes] = useState('');
-  const [isDragging, setIsDragging] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,19 +92,27 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
   const [generated, setGenerated] = useState<CatalogComponent[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [previewCompId, setPreviewCompId] = useState<string | null>(null);
+  const [singleRecon, setSingleRecon] = useState<{
+    blueprint: ImageTo3DBlueprint;
+    imageDataUrl: string;
+    viewImages: ReconstructedViewImage[];
+  } | null>(null);
+  const [previewTab, setPreviewTab] = useState<'real3d' | 'mounted'>('mounted');
+  const scan = useScanProgress(generating, CATALOG_SCAN_STAGES);
 
   const resetAll = () => {
-    setPreviewDataUrl(null);
-    setImageBase64(null);
+    setPhotos([]);
+    setViewImages([]);
     setNotes('');
     setSummary(null);
     setGenerated([]);
     setSelectedIds(new Set());
     setPreviewCompId(null);
+    setSingleRecon(null);
+    setPreviewTab('mounted');
     setError(null);
     setGenerating(false);
     setImporting(false);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleClose = (nextOpen: boolean) => {
@@ -99,58 +120,138 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
     onOpenChange(nextOpen);
   };
 
-  const handleSelectedFile = async (file: File) => {
-    setError(null);
-    if (!ALLOWED_MIMES.has(file.type)) {
-      setError('Please upload a PNG, JPEG, or WebP photograph.');
-      return;
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setError('Image exceeds the 6 MB upload limit.');
-      return;
-    }
-
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const commaIdx = dataUrl.indexOf(',');
-      if (commaIdx === -1) throw new Error('Invalid image encoding.');
-      setPreviewDataUrl(dataUrl);
-      setImageBase64(dataUrl.slice(commaIdx + 1));
-      setMimeType(file.type);
-      setGenerated([]);
-      setSummary(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load image.');
-    }
+  const handlePhotosChange = (next: UploadedAnglePhoto[]) => {
+    setPhotos(next);
+    setGenerated([]);
+    setSummary(null);
+    setViewImages([]);
+    setSingleRecon(null);
   };
 
   const handleGenerate = async () => {
-    if (!imageBase64) return;
+    if (photos.length === 0) return;
     setGenerating(true);
     setError(null);
 
+    const requestImages = photos.map((p) => ({
+      imageBase64: p.base64,
+      mimeType: p.mimeType,
+      viewAngle: p.viewAngle,
+    }));
+
     try {
-      const res = await fetch('/api/ai/catalog-from-image', {
+      const catalogPromise = fetch('/api/ai/catalog-from-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          imageBase64,
-          mimeType,
+          images: requestImages,
           mode,
           notes: notes.trim() || undefined,
         }),
+      }).then(async (res) => {
+        const data = (await res.json().catch(() => ({}))) as {
+          summary?: string;
+          components?: CatalogComponent[];
+          error?: string;
+        };
+        if (!res.ok || !Array.isArray(data.components) || data.components.length === 0) {
+          throw new Error(data.error || 'Could not extract components from these photos.');
+        }
+        return data;
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        summary?: string;
-        components?: CatalogComponent[];
-        error?: string;
-      };
-      if (!res.ok || !Array.isArray(data.components) || data.components.length === 0) {
-        throw new Error(data.error || 'Could not extract components from this image.');
+
+      const reconPromise =
+        mode === 'single'
+          ? fetch('/api/ai/image-to-3d', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                images: requestImages,
+                detailPreset: 'photoreal-studio',
+                notes: notes.trim() || undefined,
+              }),
+            }).then(async (res) => {
+              const data = (await res.json().catch(() => ({}))) as {
+                blueprint?: ImageTo3DBlueprint;
+                error?: string;
+              };
+              if (!res.ok || !data.blueprint) {
+                throw new Error(data.error || '3D mesh reconstruction failed.');
+              }
+              return data.blueprint;
+            })
+          : Promise.resolve(null);
+
+      const [catalogResult, reconResult] = await Promise.allSettled([
+        catalogPromise,
+        reconPromise,
+      ]);
+
+      if (catalogResult.status === 'rejected') {
+        throw catalogResult.reason instanceof Error
+          ? catalogResult.reason
+          : new Error('Component generation failed.');
       }
+
+      const data = catalogResult.value;
+      const components = data.components ?? [];
+      const compressedViews = await compressViewImagesForStorage(
+        photos,
+        mode === 'single' ? 560 : 480
+      );
+
+      let nextSingleRecon: {
+        blueprint: ImageTo3DBlueprint;
+        imageDataUrl: string;
+        viewImages: ReconstructedViewImage[];
+      } | null = null;
+      let finalComponents = components;
+
+      if (mode === 'single' && reconResult.status === 'fulfilled' && reconResult.value) {
+        const reconBlueprint = reconResult.value;
+        const pIdx =
+          typeof reconBlueprint.primaryViewIndex === 'number' &&
+          reconBlueprint.primaryViewIndex >= 0 &&
+          reconBlueprint.primaryViewIndex < compressedViews.length
+            ? reconBlueprint.primaryViewIndex
+            : 0;
+        const primaryUrl = compressedViews[pIdx]?.dataUrl ?? photos[0].dataUrl;
+        nextSingleRecon = {
+          blueprint: reconBlueprint,
+          imageDataUrl: primaryUrl,
+          viewImages: compressedViews,
+        };
+
+        let builtModel: Awaited<ReturnType<typeof buildReconstructed3DModel>> | null = null;
+        try {
+          builtModel = await buildReconstructed3DModel({
+            imageDataUrl: primaryUrl,
+            viewImages: compressedViews,
+            blueprint: reconBlueprint,
+            detailPreset: 'photoreal-studio',
+            compactAsset: true,
+          });
+          const glbDataUrl = await exportGroupToGlbDataUrl(builtModel.root);
+          if (glbDataUrl.length <= MAX_MODEL_DATA_URL_LENGTH) {
+            finalComponents = components.map((comp) => ({
+              ...comp,
+              modelDataUrl: glbDataUrl,
+              modelFileName: `${slugifyFileName(comp.name)}.glb`,
+            }));
+          }
+        } catch {
+          // If .GLB baking fails, still save the catalog spec cleanly with parametric slot geometry
+        } finally {
+          builtModel?.dispose();
+        }
+      }
+
+      setViewImages(compressedViews);
+      setSingleRecon(nextSingleRecon);
+      setPreviewTab(nextSingleRecon ? 'real3d' : 'mounted');
       setSummary(data.summary ?? null);
-      setGenerated(data.components);
-      setSelectedIds(new Set(data.components.map((c) => c.id)));
+      setGenerated(finalComponents);
+      setSelectedIds(new Set(finalComponents.map((c) => c.id)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Component generation failed.');
     } finally {
@@ -248,7 +349,7 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                   Generate Catalog Components from Image
                 </Dialog.Title>
                 <Dialog.Description className="text-xs text-[#64748B]">
-                  Upload a single part photo or a complete firearm photo to extract modular 3D
+                  Upload 1 to 4 angle photos of a part or complete firearm to extract modular 3D
                   catalog components automatically.
                 </Dialog.Description>
               </div>
@@ -266,17 +367,6 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
 
           {/* Body */}
           <div className="studio-scroll flex-1 overflow-y-auto p-5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleSelectedFile(file);
-              }}
-              className="hidden"
-            />
-
             {generated.length === 0 ? (
               <div className="space-y-4">
                 {/* Extraction Mode Switch */}
@@ -285,6 +375,7 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                   <div className="flex items-center gap-1 rounded-lg bg-[#F1F5F9] p-1">
                     <button
                       type="button"
+                      disabled={generating}
                       onClick={() => setMode('breakdown')}
                       className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                         mode === 'breakdown'
@@ -296,6 +387,7 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                     </button>
                     <button
                       type="button"
+                      disabled={generating}
                       onClick={() => setMode('single')}
                       className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                         mode === 'single'
@@ -303,65 +395,25 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                           : 'text-[#64748B] hover:text-[#111827]'
                       }`}
                     >
-                      Single Component Photo
+                      Single Component (+ Real 3D .GLB)
                     </button>
                   </div>
                 </div>
 
-                {/* Dropzone */}
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDragging(true);
-                  }}
-                  onDragLeave={() => setIsDragging(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDragging(false);
-                    const file = e.dataTransfer.files?.[0];
-                    if (file) void handleSelectedFile(file);
-                  }}
-                  onClick={() => fileInputRef.current?.click()}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      fileInputRef.current?.click();
-                    }
-                  }}
-                  className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors ${
-                    isDragging
-                      ? 'border-[#6366F1] bg-[#EEF2FF]/60'
-                      : 'border-[#CBD5E1] bg-[#F8FAFC] hover:border-[#94A3B8]'
-                  }`}
-                >
-                  {previewDataUrl ? (
-                    <div className="flex flex-col items-center gap-3">
-                      <img
-                        src={previewDataUrl}
-                        alt="Uploaded part or build reference"
-                        referrerPolicy="no-referrer"
-                        className="max-h-56 w-auto rounded-lg border border-[#E5E7EB] bg-white object-contain p-1.5"
-                      />
-                      <span className="text-xs font-medium text-[#4F46E5]">
-                        Click or drop another image to replace
-                      </span>
-                    </div>
-                  ) : (
-                    <>
-                      <ImagePlus className="h-8 w-8 text-[#6366F1]" />
-                      <p className="mt-2.5 text-sm font-semibold text-[#111827]">
-                        Drop a component or full-build photo here, or click to browse
-                      </p>
-                      <p className="mt-1 text-xs text-[#64748B]">
-                        {mode === 'breakdown'
-                          ? 'Extracts Slide, Barrel, Optic, Muzzle, Trigger, Magazine, Frame & Accessories in one pass'
-                          : 'Generates a single detailed part card with specs, material, finish, and 3D shape'}
-                      </p>
-                    </>
-                  )}
-                </div>
+                {/* Multi-Angle Photo Uploader */}
+                <MultiAnglePhotoUploader
+                  photos={photos}
+                  onChange={handlePhotosChange}
+                  onError={setError}
+                  scanning={generating}
+                  scanProgress={scan.progress}
+                  scanStageLabel={scan.stageLabel}
+                  helperText={
+                    mode === 'breakdown'
+                      ? 'Add left/right/top angles of a full firearm to extract Slide, Barrel, Optic, Muzzle, Trigger, Magazine & Frame accurately'
+                      : 'Add Primary Side + Opposite Side + Top/3-4 angles to generate specs AND sculpt a real dual-sided .GLB 3D mesh'
+                  }
+                />
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[#111827]">
@@ -398,7 +450,7 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                   </Dialog.Close>
                   <button
                     type="button"
-                    disabled={!imageBase64 || generating}
+                    disabled={photos.length === 0 || generating}
                     onClick={() => void handleGenerate()}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#4338CA] disabled:opacity-50"
                   >
@@ -410,7 +462,7 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                     ) : (
                       <>
                         <Sparkles className="h-3.5 w-3.5" />
-                        Generate Components
+                        Generate from {photos.length || 1} Angle{photos.length === 1 ? '' : 's'}
                       </>
                     )}
                   </button>
@@ -442,7 +494,7 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                       <div className="flex flex-col rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
                         <div className="mb-2 flex items-center justify-between">
                           <span className="text-[11px] font-semibold text-[#111827]">
-                            Source Image
+                            Source Views ({viewImages.length || photos.length})
                           </span>
                           <button
                             type="button"
@@ -450,6 +502,7 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                               setGenerated([]);
                               setSummary(null);
                               setPreviewCompId(null);
+                              setSingleRecon(null);
                             }}
                             className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] hover:underline"
                           >
@@ -457,19 +510,37 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                             Reset
                           </button>
                         </div>
-                        {previewDataUrl && (
+                        {photos[0]?.dataUrl && (
                           <img
-                            src={previewDataUrl}
-                            alt="Analyzed source photo"
+                            src={photos[0].dataUrl}
+                            alt="Analyzed primary reference"
                             referrerPolicy="no-referrer"
-                            className="h-36 w-full rounded-lg border border-[#E5E7EB] bg-white object-contain p-1.5"
+                            className="h-32 w-full rounded-lg border border-[#E5E7EB] bg-white object-contain p-1.5"
                           />
+                        )}
+                        {viewImages.length > 1 && (
+                          <div className="mt-1.5 grid grid-cols-4 gap-1">
+                            {viewImages.map((v, i) => (
+                              <img
+                                key={i}
+                                src={v.dataUrl}
+                                alt={v.label ?? v.viewAngle}
+                                className="h-10 w-full rounded border border-[#E5E7EB] bg-white object-contain p-0.5"
+                              />
+                            ))}
+                          </div>
                         )}
                         <p className="mt-2 text-[11px] font-semibold text-[#111827]">
                           {generated.length} Component{generated.length === 1 ? '' : 's'} Extracted
                         </p>
+                        {generated[0]?.modelDataUrl && (
+                          <span className="mt-1 inline-flex w-fit items-center gap-1 rounded bg-[#EEF2FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#4F46E5]">
+                            <Box className="h-3 w-3" />
+                            Real 3D .GLB Attached
+                          </span>
+                        )}
                         {summary && (
-                          <p className="mt-0.5 line-clamp-3 text-[11px] leading-snug text-[#64748B]">
+                          <p className="mt-1 line-clamp-3 text-[11px] leading-snug text-[#64748B]">
                             {summary}
                           </p>
                         )}
@@ -480,27 +551,64 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                           <span className="text-[11px] font-semibold text-[#111827]">
                             Live 3D Component Preview
                           </span>
-                          {activePreview && (
-                            <span className="font-mono text-[10px] font-medium text-[#4F46E5]">
-                              Focusing: {SLOT_LABELS[activePreview.category].short} ·{' '}
-                              {activePreview.name.slice(0, 26)}
-                            </span>
+                          {singleRecon ? (
+                            <div className="flex items-center gap-1 rounded-md bg-white p-0.5 ring-1 ring-[#E5E7EB]">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewTab('real3d')}
+                                className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                                  previewTab === 'real3d'
+                                    ? 'bg-[#4F46E5] text-white'
+                                    : 'text-[#64748B] hover:text-[#111827]'
+                                }`}
+                              >
+                                Real 3D Mesh (.GLB)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewTab('mounted')}
+                                className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                                  previewTab === 'mounted'
+                                    ? 'bg-[#4F46E5] text-white'
+                                    : 'text-[#64748B] hover:text-[#111827]'
+                                }`}
+                              >
+                                Mounted on Pistol
+                              </button>
+                            </div>
+                          ) : (
+                            activePreview && (
+                              <span className="font-mono text-[10px] font-medium text-[#4F46E5]">
+                                Focusing: {SLOT_LABELS[activePreview.category].short} ·{' '}
+                                {activePreview.name.slice(0, 26)}
+                              </span>
+                            )
                           )}
                         </div>
-                        <Mini3DBuildPreview
-                          platformId={previewPlatform}
-                          equipped={previewEquipped}
-                          globalFinish="black-nitride"
-                          slotFinishes={slotFinishes}
-                          variantOverrides={variantOverrides}
-                          highlightSlot={activePreview?.category ?? null}
-                          caption={
-                            activePreview
-                              ? `${SLOT_LABELS[activePreview.category].short} · ${activePreview.geometryVariant}`
-                              : undefined
-                          }
-                          className="h-44 w-full"
-                        />
+                        {singleRecon && previewTab === 'real3d' ? (
+                          <Reconstructed3DPreview
+                            imageDataUrl={singleRecon.imageDataUrl}
+                            viewImages={singleRecon.viewImages}
+                            blueprint={singleRecon.blueprint}
+                            detailPreset="photoreal-studio"
+                            className="h-44 w-full"
+                          />
+                        ) : (
+                          <Mini3DBuildPreview
+                            platformId={previewPlatform}
+                            equipped={previewEquipped}
+                            globalFinish="black-nitride"
+                            slotFinishes={slotFinishes}
+                            variantOverrides={variantOverrides}
+                            highlightSlot={activePreview?.category ?? null}
+                            caption={
+                              activePreview
+                                ? `${SLOT_LABELS[activePreview.category].short} · ${activePreview.geometryVariant}`
+                                : undefined
+                            }
+                            className="h-44 w-full"
+                          />
+                        )}
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] font-medium text-[#64748B]">Inspect part:</span>
                           {generated.map((item) => {

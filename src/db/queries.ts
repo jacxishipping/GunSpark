@@ -14,6 +14,7 @@ import {
 } from './schema.ts';
 import type { SavedBuild } from '../types/build.ts';
 import type { CatalogComponent, GeometryVariant, SlotCategory } from '../types/component.ts';
+import type { ActiveReconstructedModel } from '../types/image-to-3d.ts';
 import type { FinishDefinition, FinishId, PlatformId } from '../types/platform.ts';
 import type {
   VaultFirearm,
@@ -808,6 +809,7 @@ export async function listUserVaultFirearms(uid: string): Promise<VaultFirearm[]
         notes: vaultFirearms.notes,
         isFavorite: vaultFirearms.isFavorite,
         thumbnailDataUrl: vaultFirearms.thumbnailDataUrl,
+        reconstructedModelJson: vaultFirearms.reconstructedModelJson,
         platformId: vaultFirearms.platformId,
         globalFinish: vaultFirearms.globalFinish,
         equippedJson: vaultFirearms.equippedJson,
@@ -837,6 +839,8 @@ export async function listUserVaultFirearms(uid: string): Promise<VaultFirearm[]
       notes: row.notes ?? undefined,
       isFavorite: row.isFavorite,
       thumbnailDataUrl: row.thumbnailDataUrl ?? null,
+      reconstructedModel:
+        (row.reconstructedModelJson as ActiveReconstructedModel | null) ?? null,
       platformId: row.platformId as PlatformId,
       globalFinish: row.globalFinish as FinishId,
       equipped: row.equippedJson as Record<SlotCategory, string | null>,
@@ -887,6 +891,8 @@ export async function upsertUserVaultFirearm(
         notes: item.notes ?? null,
         isFavorite: Boolean(item.isFavorite),
         thumbnailDataUrl: item.thumbnailDataUrl ?? null,
+        reconstructedModelJson:
+          (item.reconstructedModel as unknown as Record<string, unknown> | null) ?? null,
         platformId: item.platformId,
         globalFinish: item.globalFinish,
         equippedJson: item.equipped,
@@ -913,6 +919,8 @@ export async function upsertUserVaultFirearm(
           notes: item.notes ?? null,
           isFavorite: Boolean(item.isFavorite),
           thumbnailDataUrl: item.thumbnailDataUrl ?? null,
+          reconstructedModelJson:
+            (item.reconstructedModel as unknown as Record<string, unknown> | null) ?? null,
           platformId: item.platformId,
           globalFinish: item.globalFinish,
           equippedJson: item.equipped,
@@ -939,6 +947,8 @@ export async function upsertUserVaultFirearm(
       notes: row.notes ?? undefined,
       isFavorite: row.isFavorite,
       thumbnailDataUrl: row.thumbnailDataUrl ?? null,
+      reconstructedModel:
+        (row.reconstructedModelJson as ActiveReconstructedModel | null) ?? null,
       platformId: row.platformId as PlatformId,
       globalFinish: row.globalFinish as FinishId,
       equipped: row.equippedJson as Record<SlotCategory, string | null>,

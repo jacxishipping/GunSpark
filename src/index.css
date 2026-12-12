@@ -58,6 +58,22 @@
   background-color: #94A3B8;
 }
 
+@keyframes tp-laser-sweep {
+  0% {
+    top: 4%;
+  }
+  50% {
+    top: 93%;
+  }
+  100% {
+    top: 4%;
+  }
+}
+
+.tp-laser-beam {
+  animation: tp-laser-sweep 2.1s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

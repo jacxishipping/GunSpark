@@ -169,6 +169,7 @@ export const vaultFirearms = pgTable('vault_firearms', {
   notes: text('notes'),
   isFavorite: boolean('is_favorite').default(false).notNull(),
   thumbnailDataUrl: text('thumbnail_data_url'),
+  reconstructedModelJson: jsonb('reconstructed_model_json').$type<Record<string, unknown> | null>(),
   platformId: text('platform_id').notNull(),
   globalFinish: text('global_finish').notNull(),
   equippedJson: jsonb('equipped_json').$type<Record<string, string | null>>().notNull(),
