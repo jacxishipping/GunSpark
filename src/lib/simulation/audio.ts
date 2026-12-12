@@ -527,6 +527,65 @@ class StudioAudioEngine {
       this.scheduleMechanicalClick(ctx, now + 0.145, 3900, 2100, 0.055 * v, 0.016);
     }
   }
+
+  public playRangeBuzzer(enabled: boolean, volume = 0.5): void {
+    if (!enabled || volume <= 0) return;
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const v = Math.min(1, Math.max(0.08, volume));
+    const dur = 0.32;
+
+    const osc = ctx.createOscillator();
+    const harm = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    harm.type = 'sine';
+    osc.frequency.setValueAtTime(1920, now);
+    harm.frequency.setValueAtTime(3840, now);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(4200, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.16 * v, now + 0.008);
+    gain.gain.setValueAtTime(0.15 * v, now + dur - 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    osc.connect(lp);
+    harm.connect(lp);
+    lp.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    harm.start(now);
+    osc.stop(now + dur + 0.01);
+    harm.stop(now + dur + 0.01);
+  }
+
+  public playParEndBeep(enabled: boolean, volume = 0.5): void {
+    if (!enabled || volume <= 0) return;
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const v = Math.min(1, Math.max(0.08, volume));
+    [0, 0.16].forEach((offset) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1440, now + offset);
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.linearRampToValueAtTime(0.14 * v, now + offset + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.11);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.12);
+    });
+  }
 }
 
 export const studioAudio = new StudioAudioEngine();

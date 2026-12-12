@@ -92,15 +92,23 @@ function createExtrudedRoundedRect(
   return geo;
 }
 
+export interface FrameErgonomicsOptions {
+  undercut?: 'standard' | 'single-undercut' | 'double-undercut';
+  flaredMagwell?: boolean;
+}
+
 function buildFrameGroup(
   dim: PlatformDimensions,
   variant: GeometryVariant,
-  pool: StudioMaterialPool
+  pool: StudioMaterialPool,
+  ergonomics?: FrameErgonomicsOptions
 ): THREE.Group {
   const g = new THREE.Group();
   const mats = pool.getSlotMaterials('FRAME');
   const frameMat = variant === 'frame-alloy-match' ? mats.primary : mats.primary;
   const gripMat = variant === 'frame-alloy-match' ? mats.secondary : mats.grip;
+  const undercut = ergonomics?.undercut ?? 'standard';
+  const forceFlaredMagwell = Boolean(ergonomics?.flaredMagwell);
 
   // 1. Dust cover / upper frame rail chassis
   const dustLen = dim.slideLength * 0.94;
@@ -170,22 +178,47 @@ function buildFrameGroup(
   const panelMesh = new THREE.Mesh(panelGeo, gripMat);
   g.add(panelMesh);
 
-  // 4. Trigger guard bow (hollowed contoured loop)
+  // 4. Trigger guard bow (hollowed contoured loop with optional single/double undercut relief)
   const tgStartX = backX + gD + 0.06;
   const tgLen = 0.56;
-  const tgH = 0.34;
+  const tgH = undercut === 'standard' ? 0.34 : 0.31;
+  const rearRelief = undercut === 'standard' ? 0 : 0.055;
+  const frontRelief = undercut === 'double-undercut' ? 0.048 : 0;
   const tgOuter = new THREE.Shape();
   tgOuter.moveTo(tgStartX, -0.05);
   tgOuter.lineTo(tgStartX + tgLen, -0.05);
-  tgOuter.lineTo(tgStartX + tgLen - 0.05, -tgH);
-  tgOuter.lineTo(tgStartX - 0.06, -tgH);
+  tgOuter.lineTo(tgStartX + tgLen - 0.05, -tgH + frontRelief);
+  if (undercut === 'double-undercut') {
+    tgOuter.quadraticCurveTo(
+      tgStartX + tgLen * 0.56,
+      -tgH + 0.045,
+      tgStartX + tgLen * 0.34,
+      -tgH + 0.008
+    );
+    tgOuter.quadraticCurveTo(
+      tgStartX + 0.08,
+      -tgH + rearRelief + 0.02,
+      tgStartX - 0.06,
+      -tgH + rearRelief
+    );
+  } else if (undercut === 'single-undercut') {
+    tgOuter.lineTo(tgStartX + tgLen * 0.35, -tgH);
+    tgOuter.quadraticCurveTo(
+      tgStartX + 0.08,
+      -tgH + rearRelief + 0.02,
+      tgStartX - 0.06,
+      -tgH + rearRelief
+    );
+  } else {
+    tgOuter.lineTo(tgStartX - 0.06, -tgH);
+  }
   tgOuter.closePath();
 
   const tgHole = new THREE.Path();
   tgHole.moveTo(tgStartX + 0.05, -0.1);
   tgHole.lineTo(tgStartX + tgLen - 0.08, -0.1);
-  tgHole.lineTo(tgStartX + tgLen - 0.12, -tgH + 0.065);
-  tgHole.lineTo(tgStartX + 0.01, -tgH + 0.065);
+  tgHole.lineTo(tgStartX + tgLen - 0.12, -tgH + 0.065 + frontRelief * 0.5);
+  tgHole.lineTo(tgStartX + 0.01, -tgH + 0.065 + rearRelief * 0.45);
   tgHole.closePath();
   tgOuter.holes.push(tgHole);
 
@@ -211,18 +244,33 @@ function buildFrameGroup(
   pin2.position.set(backX + 0.12, 0.01, 0);
   g.add(pin2);
 
-  // 6. Variant-specific flared competition magwell collar
-  if (variant === 'frame-alloy-match' || variant === 'frame-stippled-ergo') {
-    const mwW = gD + (variant === 'frame-alloy-match' ? 0.18 : 0.08);
-    const mwD = dim.gripWidth + (variant === 'frame-alloy-match' ? 0.14 : 0.06);
-    const mwGeo = createExtrudedRoundedRect(mwW, 0.12, mwD, 0.04, 0.016);
+  // 6. Variant-specific or custom flared competition magwell collar
+  if (
+    forceFlaredMagwell ||
+    variant === 'frame-alloy-match' ||
+    variant === 'frame-stippled-ergo'
+  ) {
+    const isCompetitionFlared = forceFlaredMagwell || variant === 'frame-alloy-match';
+    const mwW = gD + (isCompetitionFlared ? 0.22 : 0.08);
+    const mwD = dim.gripWidth + (isCompetitionFlared ? 0.18 : 0.06);
+    const mwH = isCompetitionFlared ? 0.145 : 0.12;
+    const mwGeo = createExtrudedRoundedRect(mwW, mwH, mwD, 0.042, 0.018);
     const mwMesh = new THREE.Mesh(
       mwGeo,
-      variant === 'frame-alloy-match' ? mats.secondary : frameMat
+      isCompetitionFlared ? mats.secondary : frameMat
     );
-    mwMesh.position.set(backX - gH * tanA + gD * 0.5, -gH - 0.04, 0);
+    mwMesh.position.set(backX - gH * tanA + gD * 0.5, -gH - 0.045, 0);
     mwMesh.rotation.z = -0.07;
     g.add(mwMesh);
+
+    if (forceFlaredMagwell) {
+      // Lower beveled competition reload funnel lip
+      const lipGeo = createExtrudedRoundedRect(mwW + 0.07, 0.05, mwD + 0.07, 0.03, 0.012);
+      const lipMesh = new THREE.Mesh(lipGeo, mats.secondary);
+      lipMesh.position.set(backX - gH * tanA + gD * 0.49, -gH - 0.11, 0);
+      lipMesh.rotation.z = -0.07;
+      g.add(lipMesh);
+    }
   }
 
   // 7. Non-tubular upper chassis mechanical details (exposed during slide-lock chamber check)
@@ -1341,6 +1389,8 @@ export function buildPlatformModel(params: {
   materialPool: StudioMaterialPool;
   slideEngravingText?: string;
   slideEngravingFont?: 'sans' | 'serif' | 'mono';
+  frameErgonomics?: FrameErgonomicsOptions;
+  variantOverrides?: Partial<Record<SlotCategory, GeometryVariant>>;
 }): BuiltPlatformModel {
   const {
     platformId,
@@ -1349,6 +1399,8 @@ export function buildPlatformModel(params: {
     materialPool,
     slideEngravingText = '',
     slideEngravingFont = 'sans',
+    frameErgonomics,
+    variantOverrides,
   } = params;
   const platform = PLATFORMS[platformId];
   const dim = platform.dimensions;
@@ -1367,6 +1419,8 @@ export function buildPlatformModel(params: {
   const clickTargets: THREE.Object3D[] = [];
 
   const getVariant = (slot: SlotCategory): GeometryVariant | null => {
+    const override = variantOverrides?.[slot];
+    if (override) return override;
     const id = effectiveEquipped[slot];
     if (!id) return null;
     return COMPONENT_BY_ID[id]?.geometryVariant ?? null;
@@ -1377,7 +1431,7 @@ export function buildPlatformModel(params: {
   const builders: Array<[SlotCategory, () => THREE.Group | null]> = [
     ['FRAME', () => {
       const v = getVariant('FRAME');
-      return v ? buildFrameGroup(dim, v, materialPool) : null;
+      return v ? buildFrameGroup(dim, v, materialPool, frameErgonomics) : null;
     }],
     ['SLIDE', () => {
       const v = getVariant('SLIDE');

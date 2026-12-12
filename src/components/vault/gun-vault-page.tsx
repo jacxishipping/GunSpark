@@ -28,6 +28,7 @@ import { formatCurrency } from '../../lib/utils/cn';
 import { useAuthStore } from '../../stores/auth-store';
 import { useCustomizationStore } from '../../stores/customization-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
+import { useRangeBagStore } from '../../stores/range-bag-store';
 import { useRangeStore } from '../../stores/range-store';
 import { useVaultLogisticsStore } from '../../stores/vault-logistics-store';
 import { useVaultStore } from '../../stores/vault-store';
@@ -44,9 +45,10 @@ import { VaultFirearmDialog } from './vault-firearm-dialog';
 import { VaultFromImageDialog } from './vault-from-image-dialog';
 import { VaultInsuranceReportDialog } from './vault-insurance-report-dialog';
 import { VaultAmmoPanel, VaultMaintenancePanel } from './vault-logistics-panels';
+import { VaultRangeBagPanel } from './vault-range-bag-panel';
 
 type VaultFilterTab = 'all' | 'stored' | 'range-ready' | 'service' | 'favorites';
-type VaultSectionTab = 'firearms' | 'ammo' | 'maintenance';
+type VaultSectionTab = 'firearms' | 'ammo' | 'maintenance' | 'bags';
 
 function maskSerial(serial?: string, reveal = false): string {
   if (!serial) return '—';
@@ -106,6 +108,7 @@ export const GunVaultPage: React.FC = () => {
 
   const ammoLots = useVaultLogisticsStore((s) => s.ammoLots);
   const maintenanceLogs = useVaultLogisticsStore((s) => s.maintenanceLogs);
+  const rangeBags = useRangeBagStore((s) => s.bags);
 
   const [sectionTab, setSectionTab] = useState<VaultSectionTab>('firearms');
   const [query, setQuery] = useState('');
@@ -389,7 +392,7 @@ export const GunVaultPage: React.FC = () => {
       </div>
 
       {/* Top-Level Vault Section Navigation */}
-      <div className="mt-6 flex items-center gap-6 border-b border-[#E5E7EB]">
+      <div className="mt-6 flex flex-wrap items-center gap-6 border-b border-[#E5E7EB]">
         {(
           [
             { id: 'firearms', label: `Firearms (${firearms.length})` },
@@ -398,6 +401,7 @@ export const GunVaultPage: React.FC = () => {
               label: `Ammo Inventory (${ammoLots.reduce((a, b) => a + b.roundsOnHand, 0).toLocaleString()} rds)`,
             },
             { id: 'maintenance', label: `Maintenance & Reminders (${maintenanceLogs.length})` },
+            { id: 'bags', label: `Range Bags (${rangeBags.length})` },
           ] as const
         ).map((tab) => {
           const active = sectionTab === tab.id;
@@ -422,6 +426,8 @@ export const GunVaultPage: React.FC = () => {
         <VaultAmmoPanel />
       ) : sectionTab === 'maintenance' ? (
         <VaultMaintenancePanel firearms={firearms} />
+      ) : sectionTab === 'bags' ? (
+        <VaultRangeBagPanel firearms={firearms} />
       ) : (
         <>
           {/* Filter & Controls Toolbar */}

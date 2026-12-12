@@ -104,12 +104,16 @@ export const SceneCanvas: React.FC = () => {
   const cerakoteSlots = useCustomizationStore((s) => s.cerakoteSlots);
   const slideEngravingText = useCustomizationStore((s) => s.slideEngravingText);
   const slideEngravingFont = useCustomizationStore((s) => s.slideEngravingFont);
+  const stipplePattern = useCustomizationStore((s) => s.stipplePattern);
+  const frameUndercut = useCustomizationStore((s) => s.frameUndercut);
+  const flaredMagwell = useCustomizationStore((s) => s.flaredMagwell);
   const previewComponentId = useCustomizationStore((s) => s.previewComponentId);
   const equipComponent = useCustomizationStore((s) => s.equipComponent);
   const customComponents = useCatalogStore((s) => s.customComponents);
   const customFinishes = useFinishStore((s) => s.customFinishes);
 
   const cameraPreset = useViewportStore((s) => s.cameraPreset);
+  const setCameraPreset = useViewportStore((s) => s.setCameraPreset);
   const cameraTransitionNonce = useViewportStore((s) => s.cameraTransitionNonce);
   const focusSlotNonce = useViewportStore((s) => s.focusSlotNonce);
   const visualMode = useViewportStore((s) => s.visualMode);
@@ -824,6 +828,10 @@ export const SceneCanvas: React.FC = () => {
       materialPool: eng.materialPool,
       slideEngravingText,
       slideEngravingFont,
+      frameErgonomics: {
+        undercut: frameUndercut,
+        flaredMagwell,
+      },
     });
     built.xrayEdgesGroup.visible = visualMode === 'xray';
     built.root.visible = !eng.reconstructedBuilt;
@@ -860,6 +868,7 @@ export const SceneCanvas: React.FC = () => {
       cerakotePattern,
       cerakoteSecondaryHex,
       cerakoteSlots,
+      stipplePattern,
     });
 
     eng.requestRender();
@@ -912,9 +921,18 @@ export const SceneCanvas: React.FC = () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [platformId, equipped, previewComponentId, customComponents, slideEngravingText, slideEngravingFont]);
+  }, [
+    platformId,
+    equipped,
+    previewComponentId,
+    customComponents,
+    slideEngravingText,
+    slideEngravingFont,
+    frameUndercut,
+    flaredMagwell,
+  ]);
 
-  // 3. Instant material, Cerakote pattern, lighting mode, weapon light & X-Ray baffle updates
+  // 3. Instant material, Cerakote pattern, stipple pattern, lighting mode, weapon light & X-Ray baffle updates
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -933,6 +951,7 @@ export const SceneCanvas: React.FC = () => {
       cerakotePattern,
       cerakoteSecondaryHex,
       cerakoteSlots,
+      stipplePattern,
     });
 
     eng.studioRig.setLightingMode(lightingMode);
@@ -963,6 +982,7 @@ export const SceneCanvas: React.FC = () => {
     cerakotePattern,
     cerakoteSecondaryHex,
     cerakoteSlots,
+    stipplePattern,
     visualMode,
     lightingMode,
     weaponLightOn,
@@ -1051,15 +1071,38 @@ export const SceneCanvas: React.FC = () => {
     };
   }, [reconstructedModel, clearReconstructedModel, pushToast]);
 
-  // 4. Camera presets
+  // 4. Camera presets (including calibrated Down-the-Sights co-witness alignment)
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
     eng.userOrbitedWhileLocked = true;
-    const pose = CAMERA_PRESETS[cameraPreset];
-    eng.cameraRig.setTarget(pose.position, pose.target);
+
+    if (cameraPreset === 'ads' && eng.currentModel && !eng.reconstructedBuilt) {
+      eng.currentModel.root.updateMatrixWorld(true);
+      const slideGrp = eng.currentModel.slotGroups.SLIDE;
+      const opticGrp = eng.currentModel.slotGroups.OPTIC;
+      const refObj = opticGrp ?? slideGrp ?? eng.currentModel.root;
+      const box = new THREE.Box3().setFromObject(refObj);
+      const slideBox = slideGrp ? new THREE.Box3().setFromObject(slideGrp) : box;
+      const opticComp = equipped.OPTIC ? COMPONENT_BY_ID[equipped.OPTIC] : null;
+      const isReflex = Boolean(
+        opticComp &&
+          (opticComp.geometryVariant === 'optic-micro-reflex' ||
+            opticComp.geometryVariant === 'optic-enclosed-match')
+      );
+      // Aim directly down the optic window axis or iron sight blade centerline
+      const sightLineY = isReflex
+        ? slideBox.max.y + (box.max.y - slideBox.max.y) * 0.56
+        : slideBox.max.y + 0.085;
+      const eyeX = slideBox.min.x - 1.55;
+      const aimX = slideBox.max.x + 1.85;
+      eng.cameraRig.setTarget([eyeX, sightLineY + 0.015, 0], [aimX, sightLineY, 0]);
+    } else {
+      const pose = CAMERA_PRESETS[cameraPreset];
+      eng.cameraRig.setTarget(pose.position, pose.target);
+    }
     eng.requestRender();
-  }, [cameraPreset, cameraTransitionNonce]);
+  }, [cameraPreset, cameraTransitionNonce, platformId, equipped.OPTIC]);
 
   // 5. Focus specific slot in viewport
   useEffect(() => {
@@ -1341,9 +1384,42 @@ export const SceneCanvas: React.FC = () => {
         </div>
       )}
 
+      {/* Active Down-the-Sights Co-Witness Sight Picture Chip */}
+      {cameraPreset === 'ads' && !reconstructedModel && (
+        <div className="pointer-events-auto absolute top-14 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2.5 rounded-lg border border-[#6366F1]/40 bg-white px-3 py-1.5 shadow-sm">
+          <span className="h-2 w-2 rounded-full bg-[#4F46E5]" aria-hidden="true" />
+          <span className="text-[11px] font-semibold text-[#111827]">
+            Down-the-Sights
+          </span>
+          <span className="hidden text-[11px] text-[#64748B] sm:inline">
+            {(() => {
+              const oc = equipped.OPTIC ? COMPONENT_BY_ID[equipped.OPTIC] : null;
+              if (!oc || oc.geometryVariant === 'optic-iron-sights') {
+                return 'Iron Sights · Center Hold Alignment';
+              }
+              if (oc.geometryVariant === 'optic-enclosed-match') {
+                return `${oc.name} · Lower 1/3 Co-Witness`;
+              }
+              return `${oc.name} · Absolute Co-Witness`;
+            })()}
+          </span>
+          <button
+            type="button"
+            onClick={() => setCameraPreset('iso')}
+            className="ml-1 rounded-md bg-[#111827] px-2 py-0.5 text-[10px] font-medium text-white transition-colors hover:bg-[#334155]"
+          >
+            Exit Sights
+          </button>
+        </div>
+      )}
+
       {/* Active Slide-Lock Chamber Check Inspection Status Chip (solid surface, non-occluding) */}
       {slideLocked && !reconstructedModel && (
-        <div className="pointer-events-auto absolute top-14 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2.5 rounded-lg border border-[#6366F1]/40 bg-white px-3 py-1.5 shadow-sm">
+        <div
+          className={`pointer-events-auto absolute ${
+            cameraPreset === 'ads' ? 'top-24' : 'top-14'
+          } left-1/2 z-10 flex -translate-x-1/2 items-center gap-2.5 rounded-lg border border-[#6366F1]/40 bg-white px-3 py-1.5 shadow-sm`}
+        >
           <span className="h-2 w-2 rounded-full bg-[#10B981]" aria-hidden="true" />
           <span className="text-[11px] font-semibold text-[#111827]">
             Chamber Check · Clear

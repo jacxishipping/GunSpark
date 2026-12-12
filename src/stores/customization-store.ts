@@ -24,6 +24,15 @@ export type CerakotePatternId =
 
 export type SlideEngravingFont = 'sans' | 'serif' | 'mono';
 
+export type StipplePatternId =
+  | 'factory'
+  | 'micro-dot'
+  | 'basketweave'
+  | 'sunburst'
+  | 'competition-aggressive';
+
+export type FrameUndercutId = 'standard' | 'single-undercut' | 'double-undercut';
+
 interface CustomizationState {
   platformId: PlatformId;
   globalFinish: FinishId;
@@ -34,6 +43,9 @@ interface CustomizationState {
   cerakoteSlots: SlotCategory[];
   slideEngravingText: string;
   slideEngravingFont: SlideEngravingFont;
+  stipplePattern: StipplePatternId;
+  frameUndercut: FrameUndercutId;
+  flaredMagwell: boolean;
   previewComponentId: string | null;
   activePresetId: PresetId | null;
   activeBuildId: string | null;
@@ -51,6 +63,9 @@ interface CustomizationState {
   toggleCerakoteSlot: (slot: SlotCategory) => void;
   setSlideEngravingText: (text: string) => void;
   setSlideEngravingFont: (font: SlideEngravingFont) => void;
+  setStipplePattern: (pattern: StipplePatternId) => void;
+  setFrameUndercut: (undercut: FrameUndercutId) => void;
+  setFlaredMagwell: (enabled: boolean) => void;
   applyPreset: (presetId: PresetId) => void;
   resetAppearance: () => void;
   loadSavedBuild: (build: SavedBuild) => void;
@@ -70,6 +85,9 @@ export const useCustomizationStore = create<CustomizationState>((set, get) => ({
   cerakoteSlots: ['SLIDE', 'FRAME'],
   slideEngravingText: '',
   slideEngravingFont: 'sans',
+  stipplePattern: 'factory',
+  frameUndercut: 'standard',
+  flaredMagwell: false,
   previewComponentId: null,
   activePresetId: 'edc-style',
   activeBuildId: null,
@@ -167,6 +185,9 @@ export const useCustomizationStore = create<CustomizationState>((set, get) => ({
   setSlideEngravingText: (slideEngravingText) =>
     set({ slideEngravingText: slideEngravingText.slice(0, 22) }),
   setSlideEngravingFont: (slideEngravingFont) => set({ slideEngravingFont }),
+  setStipplePattern: (stipplePattern) => set({ stipplePattern }),
+  setFrameUndercut: (frameUndercut) => set({ frameUndercut }),
+  setFlaredMagwell: (flaredMagwell) => set({ flaredMagwell }),
 
   applyPreset: (presetId) => {
     const preset = PRESETS[presetId];
@@ -193,6 +214,9 @@ export const useCustomizationStore = create<CustomizationState>((set, get) => ({
       cerakoteSlots: ['SLIDE', 'FRAME'],
       slideEngravingText: '',
       slideEngravingFont: 'sans',
+      stipplePattern: 'factory',
+      frameUndercut: 'standard',
+      flaredMagwell: false,
       previewComponentId: null,
       activePresetId: 'classic',
     });

@@ -1,4 +1,4 @@
-export type CameraPreset = 'iso' | 'side' | 'top' | 'front' | 'detail' | 'studio';
+export type CameraPreset = 'iso' | 'side' | 'top' | 'front' | 'detail' | 'studio' | 'ads';
 
 export type VisualMode = 'classic' | 'xray' | 'exploded' | 'simplified';
 

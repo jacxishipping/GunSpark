@@ -30,6 +30,7 @@ const CAMERA_OPTIONS: Array<{ id: CameraPreset; label: string }> = [
   { id: 'front', label: 'FRONT' },
   { id: 'detail', label: 'DETAIL' },
   { id: 'studio', label: 'STUDIO' },
+  { id: 'ads', label: 'SIGHTS' },
 ];
 
 const VISUAL_MODES: Array<{ id: VisualMode; label: string }> = [

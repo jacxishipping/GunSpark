@@ -25,6 +25,7 @@ import {
   type VaultFirearmCondition,
   type VaultFirearmStatus,
 } from '../../types/vault';
+import { Mini3DBuildPreview } from '../three/mini-3d-preview';
 
 interface VaultFromImageDialogProps {
   open: boolean;
@@ -382,41 +383,58 @@ export const VaultFromImageDialog: React.FC<VaultFromImageDialogProps> = ({
             ) : (
               /* Step 2: Review Extracted Vault Record + Matched 3D Configuration */
               <div className="space-y-5">
-                <div className="flex flex-col gap-4 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-4 sm:flex-row">
-                  {previewDataUrl && (
-                    <div className="flex h-36 w-full shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#E5E7EB] bg-white p-2 sm:w-48">
-                      <img
-                        src={previewDataUrl}
-                        alt={draft.nickname}
-                        referrerPolicy="no-referrer"
-                        className="max-h-full w-auto object-contain"
-                      />
-                    </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold text-[#111827]">Photo Analysis Summary</p>
-                      <span className="font-mono text-[11px] font-medium text-[#4F46E5] tabular-nums">
-                        {Math.round(draft.confidence * 100)}% match · {PLATFORMS[draft.platformId].code}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* Uploaded Reference Photo */}
+                  <div className="flex flex-col rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[#111827]">
+                        Reference Photo
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setDraft(null)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] hover:underline"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Replace
+                      </button>
                     </div>
-                    <p className="mt-1 text-xs leading-relaxed text-[#475569]">
+                    {previewDataUrl && (
+                      <div className="flex h-44 w-full items-center justify-center overflow-hidden rounded-lg border border-[#E5E7EB] bg-white p-2">
+                        <img
+                          src={previewDataUrl}
+                          alt={draft.nickname}
+                          referrerPolicy="no-referrer"
+                          className="max-h-full w-auto object-contain"
+                        />
+                      </div>
+                    )}
+                    <p className="mt-2 line-clamp-2 text-[11px] leading-relaxed text-[#475569]">
                       {draft.detectedSummary}
                     </p>
-                    <p className="mt-2 text-[11px] text-[#64748B]">
-                      Primary Finish:{' '}
-                      <span className="font-medium text-[#111827]">
-                        {getFinishById(draft.globalFinish).name}
+                  </div>
+
+                  {/* Interactive Live 3D Match Preview */}
+                  <div className="flex flex-col rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[#111827]">
+                        Live 3D Assembly Match
                       </span>
+                      <span className="font-mono text-[11px] font-medium text-[#4F46E5] tabular-nums">
+                        {Math.round(draft.confidence * 100)}% · {PLATFORMS[draft.platformId].code}
+                      </span>
+                    </div>
+                    <Mini3DBuildPreview
+                      platformId={draft.platformId}
+                      equipped={draft.equipped}
+                      globalFinish={draft.globalFinish}
+                      slotFinishes={draft.slotFinishes}
+                      caption={`${PLATFORMS[draft.platformId].code} · ${getFinishById(draft.globalFinish).shortName}`}
+                      className="h-44 w-full"
+                    />
+                    <p className="mt-2 text-[11px] text-[#64748B]">
+                      Updates live as you change platform or primary finish below.
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setDraft(null)}
-                      className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] hover:underline"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      Try a different photo
-                    </button>
                   </div>
                 </div>
 

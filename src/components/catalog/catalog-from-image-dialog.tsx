@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { FINISH_LIST } from '../../lib/catalog/finishes';
+import { PLATFORMS } from '../../lib/catalog/platforms';
 import { DEFAULT_VARIANT_BY_SLOT, VALID_VARIANTS_BY_SLOT } from '../../lib/catalog/import-catalog';
 import { useCatalogStore } from '../../stores/catalog-store';
 import { useCustomizationStore } from '../../stores/customization-store';
@@ -26,7 +27,8 @@ import {
   type GeometryVariant,
   type SlotCategory,
 } from '../../types/component';
-import type { FinishId } from '../../types/platform';
+import type { FinishId, PlatformId } from '../../types/platform';
+import { Mini3DBuildPreview } from '../three/mini-3d-preview';
 
 interface CatalogFromImageDialogProps {
   open: boolean;
@@ -76,6 +78,7 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
   const [summary, setSummary] = useState<string | null>(null);
   const [generated, setGenerated] = useState<CatalogComponent[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [previewCompId, setPreviewCompId] = useState<string | null>(null);
 
   const resetAll = () => {
     setPreviewDataUrl(null);
@@ -84,6 +87,7 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
     setSummary(null);
     setGenerated([]);
     setSelectedIds(new Set());
+    setPreviewCompId(null);
     setError(null);
     setGenerating(false);
     setImporting(false);
@@ -413,37 +417,114 @@ export const CatalogFromImageDialog: React.FC<CatalogFromImageDialogProps> = ({
                 </div>
               </div>
             ) : (
-              /* Step 2: Review & Edit Generated Catalog Components */
+              /* Step 2: Review & Edit Generated Catalog Components with Live 3D Preview */
               <div className="space-y-4">
-                <div className="flex flex-col gap-3 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3.5 sm:flex-row sm:items-center">
-                  {previewDataUrl && (
-                    <img
-                      src={previewDataUrl}
-                      alt="Analyzed source photo"
-                      referrerPolicy="no-referrer"
-                      className="h-20 w-28 shrink-0 rounded-lg border border-[#E5E7EB] bg-white object-contain p-1"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-[#111827]">
-                      Extracted {generated.length} Component{generated.length === 1 ? '' : 's'}
-                    </p>
-                    {summary && (
-                      <p className="mt-0.5 text-xs leading-relaxed text-[#475569]">{summary}</p>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGenerated([]);
-                        setSummary(null);
-                      }}
-                      className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] hover:underline"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      Upload a different photo
-                    </button>
-                  </div>
-                </div>
+                {(() => {
+                  const activePreview =
+                    generated.find((g) => g.id === previewCompId) ?? generated[0];
+                  const previewPlatform: PlatformId =
+                    activePreview?.compatiblePlatforms[0] ?? 'compact';
+                  const baseDefaults = PLATFORMS[previewPlatform].defaultEquipped;
+                  const previewEquipped = {} as Record<SlotCategory, string | null>;
+                  for (const slot of ALL_SLOTS) {
+                    previewEquipped[slot] = baseDefaults[slot] ?? null;
+                  }
+                  const variantOverrides: Partial<Record<SlotCategory, GeometryVariant>> = {};
+                  const slotFinishes: Partial<Record<SlotCategory, FinishId>> = {};
+                  for (const item of generated) {
+                    if (selectedIds.has(item.id) || item.id === activePreview?.id) {
+                      variantOverrides[item.category] = item.geometryVariant;
+                      slotFinishes[item.category] = item.defaultFinish;
+                    }
+                  }
+                  return (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-[220px_1fr]">
+                      <div className="flex flex-col rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
+                        <div className="mb-2 flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-[#111827]">
+                            Source Image
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGenerated([]);
+                              setSummary(null);
+                              setPreviewCompId(null);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] hover:underline"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Reset
+                          </button>
+                        </div>
+                        {previewDataUrl && (
+                          <img
+                            src={previewDataUrl}
+                            alt="Analyzed source photo"
+                            referrerPolicy="no-referrer"
+                            className="h-36 w-full rounded-lg border border-[#E5E7EB] bg-white object-contain p-1.5"
+                          />
+                        )}
+                        <p className="mt-2 text-[11px] font-semibold text-[#111827]">
+                          {generated.length} Component{generated.length === 1 ? '' : 's'} Extracted
+                        </p>
+                        {summary && (
+                          <p className="mt-0.5 line-clamp-3 text-[11px] leading-snug text-[#64748B]">
+                            {summary}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-3">
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[#111827]">
+                            Live 3D Component Preview
+                          </span>
+                          {activePreview && (
+                            <span className="font-mono text-[10px] font-medium text-[#4F46E5]">
+                              Focusing: {SLOT_LABELS[activePreview.category].short} ·{' '}
+                              {activePreview.name.slice(0, 26)}
+                            </span>
+                          )}
+                        </div>
+                        <Mini3DBuildPreview
+                          platformId={previewPlatform}
+                          equipped={previewEquipped}
+                          globalFinish="black-nitride"
+                          slotFinishes={slotFinishes}
+                          variantOverrides={variantOverrides}
+                          highlightSlot={activePreview?.category ?? null}
+                          caption={
+                            activePreview
+                              ? `${SLOT_LABELS[activePreview.category].short} · ${activePreview.geometryVariant}`
+                              : undefined
+                          }
+                          className="h-44 w-full"
+                        />
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-medium text-[#64748B]">Inspect part:</span>
+                          {generated.map((item) => {
+                            const focused = activePreview?.id === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => setPreviewCompId(item.id)}
+                                className={`rounded border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                                  focused
+                                    ? 'border-[#6366F1] bg-[#4F46E5] text-white'
+                                    : 'border-[#E5E7EB] bg-white text-[#475569] hover:border-[#CBD5E1]'
+                                }`}
+                              >
+                                {SLOT_LABELS[item.category].short}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="space-y-3">
                   {generated.map((comp) => {

@@ -18,6 +18,114 @@ export type CerakotePatternMode =
   | 'battle-worn'
   | 'carbon-weave';
 
+export type StipplePatternMode =
+  | 'factory'
+  | 'micro-dot'
+  | 'basketweave'
+  | 'sunburst'
+  | 'competition-aggressive';
+
+function createCustomStippleBumpTexture(
+  pattern: Exclude<StipplePatternMode, 'factory'>,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+
+  if (pattern === 'micro-dot') {
+    // High-density laser micro-dot stipple craters
+    for (let y = 4; y < size; y += 8) {
+      const offset = (y / 8) % 2 === 0 ? 0 : 4;
+      for (let x = 4; x < size; x += 8) {
+        const jx = ((x * 19 + y * 31) % 3) - 1;
+        const jy = ((x * 13 + y * 23) % 3) - 1;
+        const cx = (x + offset + jx + size) % size;
+        const cy = (y + jy + size) % size;
+        ctx.fillStyle = '#242424';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#E0E0E0';
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
+      }
+    }
+  } else if (pattern === 'basketweave') {
+    // Interlocking woven basketweave polymer texture
+    const block = 32;
+    for (let by = 0; by < size; by += block) {
+      for (let bx = 0; bx < size; bx += block) {
+        const horiz = ((bx / block) + (by / block)) % 2 === 0;
+        for (let k = 0; k < 4; k++) {
+          ctx.fillStyle = k % 2 === 0 ? '#D8D8D8' : '#2C2C2C';
+          if (horiz) {
+            ctx.fillRect(bx + 2, by + k * 8 + 1, block - 4, 6);
+          } else {
+            ctx.fillRect(bx + k * 8 + 1, by + 2, 6, block - 4);
+          }
+        }
+      }
+    }
+  } else if (pattern === 'sunburst') {
+    // Radial ribbed sunburst directional traction grooves
+    const cx = size / 2;
+    const cy = size / 2;
+    const rays = 36;
+    for (let i = 0; i < rays; i++) {
+      const a0 = (i / rays) * Math.PI * 2;
+      const a1 = ((i + 0.5) / rays) * Math.PI * 2;
+      ctx.fillStyle = i % 2 === 0 ? '#E4E4E4' : '#262626';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, size * 0.8, a0, a1);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#404040';
+    ctx.lineWidth = 2;
+    for (let r = 18; r < size * 0.72; r += 20) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else if (pattern === 'competition-aggressive') {
+    // Deep sharp pyramid checkering for USPSA / competition lock-in
+    const cell = 12;
+    for (let y = 0; y < size; y += cell) {
+      for (let x = 0; x < size; x += cell) {
+        const grad = ctx.createRadialGradient(
+          x + cell * 0.5,
+          y + cell * 0.5,
+          0.5,
+          x + cell * 0.5,
+          y + cell * 0.5,
+          cell * 0.65
+        );
+        grad.addColorStop(0, '#FFFFFF');
+        grad.addColorStop(0.55, '#9A9A9A');
+        grad.addColorStop(1, '#101010');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y, cell, cell);
+      }
+    }
+  }
+
+  // Data bump texture MUST stay in linear color space (NoColorSpace default)
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(pattern === 'sunburst' ? 1.8 : 4.2, pattern === 'sunburst' ? 1.8 : 4.2);
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function createCerakotePatternTexture(
   pattern: Exclude<CerakotePatternMode, 'none'>,
   baseHex: string,
@@ -150,6 +258,7 @@ export class StudioMaterialPool {
   private stippleBump: THREE.CanvasTexture;
   private maxAnisotropy: number;
   private patternTextureCache: Map<string, THREE.CanvasTexture> = new Map();
+  private customStippleCache: Map<string, THREE.CanvasTexture> = new Map();
   private allPooledMaterials: Set<THREE.Material> = new Set();
 
   constructor(maxAnisotropy = 4) {
@@ -257,6 +366,15 @@ export class StudioMaterialPool {
     return created;
   }
 
+  private getStippleBumpTexture(pattern: StipplePatternMode): THREE.CanvasTexture {
+    if (pattern === 'factory') return this.stippleBump;
+    const cached = this.customStippleCache.get(pattern);
+    if (cached) return cached;
+    const created = createCustomStippleBumpTexture(pattern, this.maxAnisotropy);
+    this.customStippleCache.set(pattern, created);
+    return created;
+  }
+
   public syncMaterials(params: {
     globalFinish: FinishId;
     slotFinishes: Partial<Record<SlotCategory, FinishId>>;
@@ -267,6 +385,7 @@ export class StudioMaterialPool {
     cerakotePattern?: CerakotePatternMode;
     cerakoteSecondaryHex?: string;
     cerakoteSlots?: SlotCategory[];
+    stipplePattern?: StipplePatternMode;
   }): void {
     const {
       globalFinish,
@@ -278,6 +397,7 @@ export class StudioMaterialPool {
       cerakotePattern = 'none',
       cerakoteSecondaryHex = '#64748B',
       cerakoteSlots = [],
+      stipplePattern = 'factory',
     } = params;
 
     const isXray = visualMode === 'xray';
@@ -433,16 +553,35 @@ export class StudioMaterialPool {
       set.secondary.emissiveIntensity = highlightIntensity * 0.65;
       set.secondary.needsUpdate = true;
 
-      // Stippled polymer grip contrast
+      // Stippled polymer grip contrast & custom stipple texture studio
+      const activeStippleBump =
+        slot === 'FRAME' ? this.getStippleBumpTexture(stipplePattern) : this.stippleBump;
+      const stippleBumpScale =
+        slot !== 'FRAME' || stipplePattern === 'factory'
+          ? 0.014
+          : stipplePattern === 'competition-aggressive'
+            ? 0.042
+            : stipplePattern === 'basketweave'
+              ? 0.032
+              : 0.026;
+      set.grip.bumpMap = activeStippleBump;
+      set.grip.bumpScale = stippleBumpScale;
       set.grip.color.set(
         finishId === 'satin-stainless'
           ? '#3B4250'
           : finishId === 'copper-ticn'
             ? '#332824'
-            : '#252B36'
+            : slot === 'FRAME' && stipplePattern !== 'factory'
+              ? '#1E232D'
+              : '#252B36'
       );
-      set.grip.metalness = 0.12;
-      set.grip.roughness = 0.82;
+      set.grip.metalness = slot === 'FRAME' && stipplePattern !== 'factory' ? 0.08 : 0.12;
+      set.grip.roughness =
+        slot === 'FRAME' && stipplePattern === 'competition-aggressive'
+          ? 0.94
+          : slot === 'FRAME' && stipplePattern !== 'factory'
+            ? 0.88
+            : 0.82;
       set.grip.transparent = false;
       set.grip.opacity = 1;
       set.grip.depthWrite = true;
@@ -459,6 +598,8 @@ export class StudioMaterialPool {
     this.stippleBump.dispose();
     this.patternTextureCache.forEach((tex) => tex.dispose());
     this.patternTextureCache.clear();
+    this.customStippleCache.forEach((tex) => tex.dispose());
+    this.customStippleCache.clear();
     this.allPooledMaterials.forEach((m) => m.dispose());
     this.allPooledMaterials.clear();
     this.slotMaterials.clear();

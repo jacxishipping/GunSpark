@@ -31,6 +31,10 @@ export const CAMERA_PRESETS: Record<CameraPreset, CameraPose> = {
     position: [-2.45, 1.75, 3.35],
     target: [0.0, 1.05, 0],
   },
+  ads: {
+    position: [-2.55, 1.68, 0.0],
+    target: [2.2, 1.66, 0.0],
+  },
 };
 
 export class SmoothCameraRig {

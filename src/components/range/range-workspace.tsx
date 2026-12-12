@@ -6,15 +6,22 @@ import {
   Crosshair,
   Download,
   Minus,
+  Package,
+  Play,
   Plus,
   RotateCcw,
   Shield,
+  Square,
+  Timer,
+  Trophy,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { PLATFORMS } from '../../lib/catalog/platforms';
 import { authFetch } from '../../lib/firebase';
+import { studioAudio } from '../../lib/simulation/audio';
 import { calculateBuildStatistics } from '../../lib/statistics/calculate-stats';
+import { formatCurrency } from '../../lib/utils/cn';
 import { useAuthStore } from '../../stores/auth-store';
 import { useCustomizationStore } from '../../stores/customization-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
@@ -22,9 +29,13 @@ import {
   computeBallisticOffsetMm,
   computePaperGroupSizeMm,
   getCaliberLabel,
+  getDrillById,
+  RANGE_DRILLS,
   useRangeStore,
   type CaliberProfile,
+  type RangeDrillId,
 } from '../../stores/range-store';
+import { useVaultLogisticsStore } from '../../stores/vault-logistics-store';
 import { useVaultStore } from '../../stores/vault-store';
 import type { RangeDistanceM, TargetLayoutId } from '../../types/simulation';
 import { drawPaperTarget } from './paper-target-canvas';
@@ -67,6 +78,19 @@ export const RangeWorkspace: React.FC = () => {
   const caliberProfile = useRangeStore((s) => s.caliberProfile);
   const linkedVaultFirearmId = useRangeStore((s) => s.linkedVaultFirearmId);
   const cleaningThresholdRounds = useRangeStore((s) => s.cleaningThresholdRounds);
+  const linkedAmmoLotId = useRangeStore((s) => s.linkedAmmoLotId);
+  const autoDeductAmmo = useRangeStore((s) => s.autoDeductAmmo);
+  const sessionAmmoSpent = useRangeStore((s) => s.sessionAmmoSpent);
+  const activeDrillId = useRangeStore((s) => s.activeDrillId);
+  const drillStatus = useRangeStore((s) => s.drillStatus);
+  const drillStartTimeMs = useRangeStore((s) => s.drillStartTimeMs);
+  const drillElapsedMs = useRangeStore((s) => s.drillElapsedMs);
+  const drillShotsTaken = useRangeStore((s) => s.drillShotsTaken);
+  const drillHitsTaken = useRangeStore((s) => s.drillHitsTaken);
+  const drillPassed = useRangeStore((s) => s.drillPassed);
+  const drillIsNewPb = useRangeStore((s) => s.drillIsNewPb);
+  const drillSplitsMs = useRangeStore((s) => s.drillSplitsMs);
+  const drillPersonalBests = useRangeStore((s) => s.drillPersonalBests);
   const shots = useRangeStore((s) => s.shots);
   const paperHits = useRangeStore((s) => s.paperHits);
   const totalScore = useRangeStore((s) => s.totalScore);
@@ -82,15 +106,28 @@ export const RangeWorkspace: React.FC = () => {
   const setCaliberProfile = useRangeStore((s) => s.setCaliberProfile);
   const setLinkedVaultFirearmId = useRangeStore((s) => s.setLinkedVaultFirearmId);
   const setCleaningThresholdRounds = useRangeStore((s) => s.setCleaningThresholdRounds);
+  const setLinkedAmmoLotId = useRangeStore((s) => s.setLinkedAmmoLotId);
+  const setAutoDeductAmmo = useRangeStore((s) => s.setAutoDeductAmmo);
+  const selectDrill = useRangeStore((s) => s.selectDrill);
+  const startDrillCountdown = useRangeStore((s) => s.startDrillCountdown);
+  const activateDrillBuzzer = useRangeStore((s) => s.activateDrillBuzzer);
+  const cancelDrill = useRangeStore((s) => s.cancelDrill);
   const resetSession = useRangeStore((s) => s.resetSession);
 
   const firearms = useVaultStore((s) => s.firearms);
+  const ammoLots = useVaultLogisticsStore((s) => s.ammoLots);
   const linkedFirearm = useMemo(
     () => firearms.find((f) => f.id === linkedVaultFirearmId) ?? null,
     [firearms, linkedVaultFirearmId]
   );
+  const linkedAmmoLot = useMemo(
+    () => ammoLots.find((l) => l.id === linkedAmmoLotId) ?? null,
+    [ammoLots, linkedAmmoLotId]
+  );
+  const activeDrill = useMemo(() => getDrillById(activeDrillId), [activeDrillId]);
 
   const audioEnabled = usePreferencesStore((s) => s.audioEnabled);
+  const audioVolume = usePreferencesStore((s) => s.audioVolume);
   const setAudioEnabled = usePreferencesStore((s) => s.setAudioEnabled);
   const pushToast = usePreferencesStore((s) => s.pushToast);
 
@@ -99,6 +136,39 @@ export const RangeWorkspace: React.FC = () => {
 
   const [savingSession, setSavingSession] = useState(false);
   const [savedSessions, setSavedSessions] = useState<SavedRangeSessionRecord[]>([]);
+  const [liveDrillMs, setLiveDrillMs] = useState(0);
+  const parBeepPlayedRef = useRef(false);
+
+  // Standby countdown -> competition shot-timer buzzer
+  useEffect(() => {
+    if (drillStatus !== 'countdown') return;
+    parBeepPlayedRef.current = false;
+    const delayMs = 1200 + Math.round(Math.random() * 900);
+    const tid = window.setTimeout(() => {
+      studioAudio.playRangeBuzzer(audioEnabled, audioVolume);
+      activateDrillBuzzer();
+    }, delayMs);
+    return () => window.clearTimeout(tid);
+  }, [drillStatus, audioEnabled, audioVolume, activateDrillBuzzer]);
+
+  // Live running par timer display + par expiration double-beep
+  useEffect(() => {
+    if (drillStatus !== 'running' || drillStartTimeMs === null) {
+      if (drillStatus === 'complete') setLiveDrillMs(drillElapsedMs);
+      else setLiveDrillMs(0);
+      return;
+    }
+    const parMs = activeDrill.parTimeSec * 1000;
+    const interval = window.setInterval(() => {
+      const elapsed = Math.max(0, Math.round(performance.now() - drillStartTimeMs));
+      setLiveDrillMs(elapsed);
+      if (parMs > 0 && elapsed >= parMs && !parBeepPlayedRef.current) {
+        parBeepPlayedRef.current = true;
+        studioAudio.playParEndBeep(audioEnabled, audioVolume);
+      }
+    }, 33);
+    return () => window.clearInterval(interval);
+  }, [drillStatus, drillStartTimeMs, drillElapsedMs, activeDrill.parTimeSec, audioEnabled, audioVolume]);
 
   const paperPreviewRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -432,9 +502,93 @@ export const RangeWorkspace: React.FC = () => {
           </div>
         </div>
 
-        {/* 3D Virtual Target Canvas */}
+        {/* 3D Virtual Target Canvas + Floating Competition Drill Par Timer HUD */}
         <div className="relative min-h-[340px] flex-1">
           <RangeScene />
+
+          {activeDrillId !== 'free' && drillStatus !== 'idle' && (
+            <div className="pointer-events-auto absolute top-3 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-4 py-2.5 shadow-md">
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] font-semibold text-[#111827]">
+                  {activeDrill.name}
+                </span>
+
+                {drillStatus === 'countdown' && (
+                  <span className="rounded bg-[#FEF3C7] px-2 py-0.5 font-mono text-xs font-bold text-[#B45309]">
+                    STANDBY... WAIT FOR BEEP
+                  </span>
+                )}
+
+                {drillStatus === 'running' && (
+                  <>
+                    <span
+                      className={`font-mono text-base font-bold tabular-nums ${
+                        liveDrillMs > activeDrill.parTimeSec * 1000
+                          ? 'text-[#DC2626]'
+                          : 'text-[#4F46E5]'
+                      }`}
+                    >
+                      {(liveDrillMs / 1000).toFixed(2)}s
+                    </span>
+                    <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+                      PAR {activeDrill.parTimeSec.toFixed(2)}s · {drillHitsTaken}/
+                      {activeDrill.requiredHits} hits
+                    </span>
+                  </>
+                )}
+
+                {drillStatus === 'complete' && (
+                  <>
+                    <span
+                      className={`rounded px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                        drillPassed
+                          ? 'bg-[#DCFCE7] text-[#15803D]'
+                          : 'bg-[#FEE2E2] text-[#B91C1C]'
+                      }`}
+                    >
+                      {drillPassed ? 'PAR PASSED' : 'OVER PAR'} · {(drillElapsedMs / 1000).toFixed(2)}s
+                    </span>
+                    {drillIsNewPb && (
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#4F46E5]">
+                        <Trophy className="h-3 w-3" />
+                        New PB
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={startDrillCountdown}
+                      className="rounded-md bg-[#4F46E5] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#4338CA]"
+                    >
+                      Run Again
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={cancelDrill}
+                  className="rounded-md border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-medium text-[#64748B] hover:text-[#111827]"
+                >
+                  Stop
+                </button>
+              </div>
+
+              {drillStatus === 'running' && activeDrill.parTimeSec > 0 && (
+                <div className="h-1.5 w-64 overflow-hidden rounded-full bg-[#F1F5F9]">
+                  <div
+                    className={`h-full transition-all duration-75 ${
+                      liveDrillMs > activeDrill.parTimeSec * 1000
+                        ? 'bg-[#DC2626]'
+                        : 'bg-[#4F46E5]'
+                    }`}
+                    style={{
+                      width: `${Math.min(100, (liveDrillMs / (activeDrill.parTimeSec * 1000)) * 100)}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -537,6 +691,184 @@ export const RangeWorkspace: React.FC = () => {
               <p className="rounded-md bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] font-medium text-[#B45309]">
                 Flagged Needs Cleaning in Gun Vault.
               </p>
+            )}
+          </div>
+        </div>
+
+        {/* Timed Drills & Competition Par Timer */}
+        <div className="border-b border-[#E5E7EB] p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#111827]">
+              <Timer className="h-3.5 w-3.5 text-[#6366F1]" />
+              Timed Drills &amp; Par Timer
+            </h3>
+            {activeDrillId !== 'free' && drillPersonalBests[activeDrillId] && (
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#4F46E5] tabular-nums">
+                <Trophy className="h-3 w-3" />
+                PB {(drillPersonalBests[activeDrillId] / 1000).toFixed(2)}s
+              </span>
+            )}
+          </div>
+
+          <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+            {RANGE_DRILLS.map((drill) => {
+              const active = activeDrillId === drill.id;
+              return (
+                <button
+                  key={drill.id}
+                  type="button"
+                  onClick={() => selectDrill(drill.id as RangeDrillId)}
+                  className={`rounded-lg border px-2 py-1.5 text-left transition-colors ${
+                    active
+                      ? 'border-[#6366F1] bg-[#EEF2FF] text-[#4338CA]'
+                      : 'border-[#E5E7EB] bg-white text-[#475569] hover:border-[#CBD5E1] hover:text-[#111827]'
+                  }`}
+                >
+                  <p className="truncate text-[11px] font-semibold">{drill.shortName}</p>
+                  <p className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                    {drill.id === 'free'
+                      ? 'Open range'
+                      : `${drill.requiredHits} hits · ${drill.parTimeSec.toFixed(1)}s`}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeDrillId !== 'free' && (
+            <div className="mt-2.5 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] p-2.5">
+              <p className="text-[11px] leading-snug text-[#475569]">{activeDrill.description}</p>
+              <div className="mt-2 flex items-center gap-1.5">
+                {drillStatus === 'idle' || drillStatus === 'complete' ? (
+                  <button
+                    type="button"
+                    onClick={startDrillCountdown}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#4F46E5] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#4338CA]"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {drillStatus === 'complete' ? 'Run Drill Again' : 'Start Buzzer Timer'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={cancelDrill}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#111827] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#334155]"
+                  >
+                    <Square className="h-3 w-3" />
+                    Abort Drill
+                  </button>
+                )}
+              </div>
+
+              {/* Split-Time Horizontal Bar Chart */}
+              {drillSplitsMs.length > 0 && (
+                <div className="mt-2.5 space-y-1 border-t border-[#E2E8F0] pt-2">
+                  <div className="flex items-center justify-between text-[10px] font-medium text-[#64748B]">
+                    <span>Shot Splits ({drillShotsTaken} fired)</span>
+                    <span className="font-mono tabular-nums">
+                      Total {(drillElapsedMs / 1000).toFixed(2)}s
+                    </span>
+                  </div>
+                  {drillSplitsMs.slice(0, 6).map((ms, i) => {
+                    const maxSplit = Math.max(...drillSplitsMs, 400);
+                    const pct = Math.max(8, Math.round((ms / maxSplit) * 100));
+                    return (
+                      <div key={`split-${i}`} className="flex items-center gap-2 text-[10px]">
+                        <span className="w-7 font-mono text-[#94A3B8]">#{i + 1}</span>
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#E2E8F0]">
+                          <div
+                            className="h-full rounded-full bg-[#4F46E5]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="w-11 text-right font-mono font-medium text-[#111827] tabular-nums">
+                          {(ms / 1000).toFixed(2)}s
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Vault Ammo Stock Auto-Deduction */}
+        <div className="border-b border-[#E5E7EB] p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#111827]">
+              <Package className="h-3.5 w-3.5 text-[#6366F1]" />
+              Ammo Stock Sync
+            </h3>
+            {linkedAmmoLot && (
+              <span
+                className={`font-mono text-[11px] font-semibold tabular-nums ${
+                  linkedAmmoLot.roundsOnHand < 50 ? 'text-[#DC2626]' : 'text-[#111827]'
+                }`}
+              >
+                {linkedAmmoLot.roundsOnHand.toLocaleString()} rds left
+              </span>
+            )}
+          </div>
+
+          <div className="mt-2.5 space-y-2">
+            <select
+              aria-label="Linked Vault ammo lot"
+              value={linkedAmmoLotId ?? ''}
+              onChange={(e) => setLinkedAmmoLotId(e.target.value || null)}
+              className="w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs text-[#111827] focus:border-[#6366F1] focus:outline-none"
+            >
+              <option value="">No Vault ammo lot linked</option>
+              {ammoLots.map((lot) => (
+                <option key={lot.id} value={lot.id}>
+                  {lot.caliber} · {lot.brand} {lot.grain}gr ({lot.roundsOnHand} rds)
+                </option>
+              ))}
+            </select>
+
+            {linkedAmmoLot && (
+              <>
+                <label className="flex cursor-pointer items-center justify-between text-[11px] text-[#475569]">
+                  <span>Auto-deduct 1 rd per shot</span>
+                  <input
+                    type="checkbox"
+                    checked={autoDeductAmmo}
+                    onChange={(e) => setAutoDeductAmmo(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-[#CBD5E1] accent-[#4F46E5]"
+                  />
+                </label>
+
+                {(() => {
+                  const cpr =
+                    linkedAmmoLot.boxSize > 0
+                      ? linkedAmmoLot.costPerBox / linkedAmmoLot.boxSize
+                      : 0;
+                  const sessionCost = sessionAmmoSpent * cpr;
+                  const costPerHit = totalHits > 0 ? sessionCost / totalHits : 0;
+                  return (
+                    <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-[#F8FAFC] p-2 text-center">
+                      <div>
+                        <span className="block text-[9px] uppercase text-[#94A3B8]">Fired</span>
+                        <span className="font-mono text-xs font-semibold text-[#111827] tabular-nums">
+                          {sessionAmmoSpent}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[9px] uppercase text-[#94A3B8]">Cost</span>
+                        <span className="font-mono text-xs font-semibold text-[#111827] tabular-nums">
+                          {formatCurrency(sessionCost)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[9px] uppercase text-[#94A3B8]">Per Hit</span>
+                        <span className="font-mono text-xs font-semibold text-[#4F46E5] tabular-nums">
+                          {totalHits > 0 ? formatCurrency(costPerHit) : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </>
             )}
           </div>
         </div>

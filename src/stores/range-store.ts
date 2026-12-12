@@ -8,6 +8,105 @@ import type {
 
 export type CaliberProfile = '9mm' | '40sw' | '22lr';
 
+export type RangeDrillId =
+  | 'free'
+  | 'bill-drill'
+  | 'mozambique'
+  | 'steel-challenge'
+  | 'el-presidente';
+
+export type DrillStatus = 'idle' | 'countdown' | 'running' | 'complete';
+
+export interface RangeDrillDefinition {
+  id: RangeDrillId;
+  name: string;
+  shortName: string;
+  description: string;
+  requiredHits: number;
+  parTimeSec: number;
+  recommendedLayout: TargetLayoutId;
+  recommendedDistanceM: RangeDistanceM;
+}
+
+export const RANGE_DRILLS: RangeDrillDefinition[] = [
+  {
+    id: 'free',
+    name: 'Free Practice',
+    shortName: 'Free',
+    description: 'Open range telemetry with no par timer.',
+    requiredHits: 0,
+    parTimeSec: 0,
+    recommendedLayout: 'standard',
+    recommendedDistanceM: 15,
+  },
+  {
+    id: 'bill-drill',
+    name: 'Bill Drill (6 Hits)',
+    shortName: 'Bill Drill',
+    description: 'Six rapid hits on target at 10m under 3.50s par.',
+    requiredHits: 6,
+    parTimeSec: 3.5,
+    recommendedLayout: 'precision-paper',
+    recommendedDistanceM: 10,
+  },
+  {
+    id: 'mozambique',
+    name: 'Failure Drill (3 Hits)',
+    shortName: 'Failure 3',
+    description: 'Three decisive hits on target at 10m under 2.40s par.',
+    requiredHits: 3,
+    parTimeSec: 2.4,
+    recommendedLayout: 'precision-paper',
+    recommendedDistanceM: 10,
+  },
+  {
+    id: 'steel-challenge',
+    name: 'Steel Speed 5',
+    shortName: 'Steel 5',
+    description: 'Five reactive steel impacts at 15m under 4.20s par.',
+    requiredHits: 5,
+    parTimeSec: 4.2,
+    recommendedLayout: 'speed-steel',
+    recommendedDistanceM: 15,
+  },
+  {
+    id: 'el-presidente',
+    name: 'Precision 6 String',
+    shortName: 'Precision 6',
+    description: 'Six controlled hits at 15m under 5.20s par.',
+    requiredHits: 6,
+    parTimeSec: 5.2,
+    recommendedLayout: 'standard',
+    recommendedDistanceM: 15,
+  },
+];
+
+export function getDrillById(id: RangeDrillId): RangeDrillDefinition {
+  return RANGE_DRILLS.find((d) => d.id === id) ?? RANGE_DRILLS[0];
+}
+
+const DRILL_PB_STORAGE_KEY = 'tp3d_range_drill_pbs_v1';
+
+function loadDrillPersonalBests(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(DRILL_PB_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
+function saveDrillPersonalBests(pbs: Record<string, number>): void {
+  try {
+    localStorage.setItem(DRILL_PB_STORAGE_KEY, JSON.stringify(pbs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export interface BallisticOffsetResult {
   dxMm: number;
   dyMm: number;
@@ -75,6 +174,22 @@ interface RangeState {
   caliberProfile: CaliberProfile;
   linkedVaultFirearmId: string | null;
   cleaningThresholdRounds: number;
+  // Ammo Stock Auto-Deduction
+  linkedAmmoLotId: string | null;
+  autoDeductAmmo: boolean;
+  sessionAmmoSpent: number;
+  // Timed Drills & Competition Par Timer
+  activeDrillId: RangeDrillId;
+  drillStatus: DrillStatus;
+  drillStartTimeMs: number | null;
+  drillElapsedMs: number;
+  drillShotsTaken: number;
+  drillHitsTaken: number;
+  drillPassed: boolean | null;
+  drillIsNewPb: boolean;
+  drillSplitsMs: number[];
+  drillPersonalBests: Record<string, number>;
+  // Session Telemetry
   sessionStartedAt: number | null;
   firstShotTimeMs: number | null;
   lastShotAt: number | null;
@@ -84,7 +199,6 @@ interface RangeState {
   totalScore: number;
   resetNonce: number;
 
-  // Derived getters via helper or direct state
   recordShot: (params: {
     hit: boolean;
     targetType: 'steel' | 'paper' | 'mover' | 'miss';
@@ -101,6 +215,13 @@ interface RangeState {
   setCaliberProfile: (profile: CaliberProfile) => void;
   setLinkedVaultFirearmId: (id: string | null) => void;
   setCleaningThresholdRounds: (rounds: number) => void;
+  setLinkedAmmoLotId: (id: string | null) => void;
+  setAutoDeductAmmo: (enabled: boolean) => void;
+  incrementSessionAmmoSpent: () => void;
+  selectDrill: (drillId: RangeDrillId) => void;
+  startDrillCountdown: () => void;
+  activateDrillBuzzer: () => void;
+  cancelDrill: () => void;
   resetSession: () => void;
 }
 
@@ -128,6 +249,19 @@ export const useRangeStore = create<RangeState>((set, get) => ({
   caliberProfile: '9mm',
   linkedVaultFirearmId: null,
   cleaningThresholdRounds: 500,
+  linkedAmmoLotId: null,
+  autoDeductAmmo: true,
+  sessionAmmoSpent: 0,
+  activeDrillId: 'free',
+  drillStatus: 'idle',
+  drillStartTimeMs: null,
+  drillElapsedMs: 0,
+  drillShotsTaken: 0,
+  drillHitsTaken: 0,
+  drillPassed: null,
+  drillIsNewPb: false,
+  drillSplitsMs: [],
+  drillPersonalBests: loadDrillPersonalBests(),
   sessionStartedAt: null,
   firstShotTimeMs: null,
   lastShotAt: null,
@@ -169,6 +303,50 @@ export const useRangeStore = create<RangeState>((set, get) => ({
         ]
       : state.paperHits;
 
+    // Timed Drill progression
+    let drillPatch: Partial<RangeState> = {};
+    if (
+      state.activeDrillId !== 'free' &&
+      state.drillStatus === 'running' &&
+      state.drillStartTimeMs !== null
+    ) {
+      const drill = getDrillById(state.activeDrillId);
+      const elapsedMs = Math.max(10, Math.round(now - state.drillStartTimeMs));
+      const nextShots = state.drillShotsTaken + 1;
+      const nextHits = state.drillHitsTaken + (hit ? 1 : 0);
+      const prevTotalSplit = state.drillSplitsMs.reduce((a, b) => a + b, 0);
+      const thisSplit = Math.max(10, elapsedMs - prevTotalSplit);
+      const nextSplits = [...state.drillSplitsMs, thisSplit];
+
+      if (nextHits >= drill.requiredHits) {
+        const passed = elapsedMs <= drill.parTimeSec * 1000;
+        const prevPb = state.drillPersonalBests[drill.id];
+        const isNewPb = typeof prevPb !== 'number' || elapsedMs < prevPb;
+        let nextPbs = state.drillPersonalBests;
+        if (isNewPb) {
+          nextPbs = { ...state.drillPersonalBests, [drill.id]: elapsedMs };
+          saveDrillPersonalBests(nextPbs);
+        }
+        drillPatch = {
+          drillStatus: 'complete',
+          drillElapsedMs: elapsedMs,
+          drillShotsTaken: nextShots,
+          drillHitsTaken: nextHits,
+          drillPassed: passed,
+          drillIsNewPb: isNewPb,
+          drillSplitsMs: nextSplits,
+          drillPersonalBests: nextPbs,
+        };
+      } else {
+        drillPatch = {
+          drillElapsedMs: elapsedMs,
+          drillShotsTaken: nextShots,
+          drillHitsTaken: nextHits,
+          drillSplitsMs: nextSplits,
+        };
+      }
+    }
+
     set({
       sessionStartedAt: sessionStart,
       firstShotTimeMs,
@@ -177,6 +355,7 @@ export const useRangeStore = create<RangeState>((set, get) => ({
       shots: [shot, ...state.shots].slice(0, 200),
       paperHits: nextPaperHits,
       totalScore: state.totalScore + points,
+      ...drillPatch,
     });
   },
 
@@ -192,6 +371,66 @@ export const useRangeStore = create<RangeState>((set, get) => ({
   setCaliberProfile: (caliberProfile) => set({ caliberProfile }),
   setLinkedVaultFirearmId: (linkedVaultFirearmId) => set({ linkedVaultFirearmId }),
   setCleaningThresholdRounds: (cleaningThresholdRounds) => set({ cleaningThresholdRounds }),
+  setLinkedAmmoLotId: (linkedAmmoLotId) => set({ linkedAmmoLotId }),
+  setAutoDeductAmmo: (autoDeductAmmo) => set({ autoDeductAmmo }),
+  incrementSessionAmmoSpent: () => set((s) => ({ sessionAmmoSpent: s.sessionAmmoSpent + 1 })),
+
+  selectDrill: (drillId) => {
+    const drill = getDrillById(drillId);
+    set({
+      activeDrillId: drillId,
+      drillStatus: 'idle',
+      drillStartTimeMs: null,
+      drillElapsedMs: 0,
+      drillShotsTaken: 0,
+      drillHitsTaken: 0,
+      drillPassed: null,
+      drillIsNewPb: false,
+      drillSplitsMs: [],
+      ...(drillId !== 'free'
+        ? {
+            layout: drill.recommendedLayout,
+            distanceM: drill.recommendedDistanceM,
+          }
+        : {}),
+    });
+  },
+
+  startDrillCountdown: () =>
+    set({
+      drillStatus: 'countdown',
+      drillStartTimeMs: null,
+      drillElapsedMs: 0,
+      drillShotsTaken: 0,
+      drillHitsTaken: 0,
+      drillPassed: null,
+      drillIsNewPb: false,
+      drillSplitsMs: [],
+    }),
+
+  activateDrillBuzzer: () =>
+    set({
+      drillStatus: 'running',
+      drillStartTimeMs: performance.now(),
+      drillElapsedMs: 0,
+      drillShotsTaken: 0,
+      drillHitsTaken: 0,
+      drillPassed: null,
+      drillIsNewPb: false,
+      drillSplitsMs: [],
+    }),
+
+  cancelDrill: () =>
+    set({
+      drillStatus: 'idle',
+      drillStartTimeMs: null,
+      drillElapsedMs: 0,
+      drillShotsTaken: 0,
+      drillHitsTaken: 0,
+      drillPassed: null,
+      drillIsNewPb: false,
+      drillSplitsMs: [],
+    }),
 
   resetSession: () =>
     set((s) => ({
@@ -202,6 +441,15 @@ export const useRangeStore = create<RangeState>((set, get) => ({
       shots: [],
       paperHits: [],
       totalScore: 0,
+      sessionAmmoSpent: 0,
+      drillStatus: 'idle',
+      drillStartTimeMs: null,
+      drillElapsedMs: 0,
+      drillShotsTaken: 0,
+      drillHitsTaken: 0,
+      drillPassed: null,
+      drillIsNewPb: false,
+      drillSplitsMs: [],
       resetNonce: s.resetNonce + 1,
     })),
 }));

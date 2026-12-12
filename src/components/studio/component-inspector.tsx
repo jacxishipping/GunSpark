@@ -5,6 +5,7 @@ import {
   Download,
   Eye,
   FileText,
+  Image as ImageIcon,
   Paintbrush,
   Palette,
   ReceiptText,
@@ -29,6 +30,7 @@ import { useViewportStore } from '../../stores/viewport-store';
 import { ALL_SLOTS, SLOT_LABELS } from '../../types/component';
 import type { FinishId } from '../../types/platform';
 import { SaveBuildDialog } from '../ui/save-build-dialog';
+import { BuildPosterDialog } from './build-poster-dialog';
 import { CerakoteEngravingDialog } from './cerakote-engraving-dialog';
 import { ComponentThumbnail } from './component-thumbnail';
 import { CustomFinishDialog } from './custom-finish-dialog';
@@ -70,9 +72,13 @@ export const ComponentInspector: React.FC = () => {
   const [specSheetOpen, setSpecSheetOpen] = useState(false);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [quoteDialogOpen, setQuoteDialogOpen] = useState(false);
+  const [posterDialogOpen, setPosterDialogOpen] = useState(false);
 
   const cerakotePattern = useCustomizationStore((s) => s.cerakotePattern);
   const slideEngravingText = useCustomizationStore((s) => s.slideEngravingText);
+  const stipplePattern = useCustomizationStore((s) => s.stipplePattern);
+  const frameUndercut = useCustomizationStore((s) => s.frameUndercut);
+  const flaredMagwell = useCustomizationStore((s) => s.flaredMagwell);
 
   const allFinishes = useMemo(
     () => [...FINISH_LIST, ...customFinishes],
@@ -380,13 +386,17 @@ export const ComponentInspector: React.FC = () => {
               type="button"
               onClick={() => setCerakoteOpen(true)}
               className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-                cerakotePattern !== 'none' || slideEngravingText
+                cerakotePattern !== 'none' ||
+                slideEngravingText ||
+                stipplePattern !== 'factory' ||
+                frameUndercut !== 'standard' ||
+                flaredMagwell
                   ? 'border-[#6366F1] bg-[#EEF2FF] text-[#4338CA]'
                   : 'border-[#E5E7EB] bg-white text-[#111827] hover:bg-[#F8FAFC]'
               }`}
             >
               <Paintbrush className="h-3.5 w-3.5 text-[#4F46E5]" />
-              Cerakote &amp; Engrave
+              Finish &amp; Stipple
             </button>
             <button
               type="button"
@@ -488,7 +498,15 @@ export const ComponentInspector: React.FC = () => {
               </button>
             </div>
 
-            <div className="mt-2 grid grid-cols-3 gap-1.5">
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPosterDialogOpen(true)}
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#C7D2FE] bg-[#EEF2FF]/60 px-2 py-1.5 text-[11px] font-medium text-[#4338CA] transition-colors hover:bg-[#E0E7FF]"
+              >
+                <ImageIcon className="h-3 w-3 text-[#4F46E5]" />
+                QR Poster
+              </button>
               <button
                 type="button"
                 onClick={() => setSpecSheetOpen(true)}
@@ -594,6 +612,7 @@ export const ComponentInspector: React.FC = () => {
       <SpecSheetDialog open={specSheetOpen} onOpenChange={setSpecSheetOpen} />
       <ShareBuildDialog open={shareDialogOpen} onOpenChange={setShareDialogOpen} />
       <QuoteBomDialog open={quoteDialogOpen} onOpenChange={setQuoteDialogOpen} />
+      <BuildPosterDialog open={posterDialogOpen} onOpenChange={setPosterDialogOpen} />
     </>
   );
 };

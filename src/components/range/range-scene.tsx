@@ -7,6 +7,7 @@ import { useCustomizationStore } from '../../stores/customization-store';
 import { useFinishStore } from '../../stores/finish-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
 import { computeBallisticOffsetMm, useRangeStore } from '../../stores/range-store';
+import { useVaultLogisticsStore } from '../../stores/vault-logistics-store';
 import { useVaultStore } from '../../stores/vault-store';
 import { StudioMaterialPool } from '../three/material-pool';
 import { buildPlatformModel, type BuiltPlatformModel } from '../three/model-factory';
@@ -553,6 +554,23 @@ export const RangeScene: React.FC = () => {
               title: `${linked.nickname} due for cleaning`,
               description: `Reached ${nextRounds.toLocaleString()} rounds (${threshold}-round maintenance interval). Status flagged in Gun Vault.`,
               tone: 'info',
+            });
+          }
+        }
+      }
+
+      // Automatic Virtual Range -> Vault Ammo Stock deduction
+      if (rangeState.linkedAmmoLotId && rangeState.autoDeductAmmo) {
+        const logistics = useVaultLogisticsStore.getState();
+        const linkedLot = logistics.ammoLots.find((l) => l.id === rangeState.linkedAmmoLotId);
+        if (linkedLot && linkedLot.roundsOnHand > 0) {
+          logistics.adjustAmmoRounds(linkedLot.id, -1);
+          rangeState.incrementSessionAmmoSpent();
+          if (linkedLot.roundsOnHand === 1) {
+            prefs.pushToast({
+              title: `${linkedLot.brand} ${linkedLot.caliber} depleted`,
+              description: 'Ammo lot reached 0 rounds on hand in Gun Vault inventory.',
+              tone: 'warning',
             });
           }
         }
