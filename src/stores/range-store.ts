@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { ensureInitialDataWiped } from '../lib/storage-wipe';
 import type {
   PaperHitPoint,
   RangeDistanceM,
@@ -88,6 +89,8 @@ export function getDrillById(id: RangeDrillId): RangeDrillDefinition {
 const DRILL_PB_STORAGE_KEY = 'tp3d_range_drill_pbs_v1';
 
 function loadDrillPersonalBests(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  ensureInitialDataWiped();
   try {
     const raw = localStorage.getItem(DRILL_PB_STORAGE_KEY);
     if (!raw) return {};
@@ -223,6 +226,7 @@ interface RangeState {
   activateDrillBuzzer: () => void;
   cancelDrill: () => void;
   resetSession: () => void;
+  clearAllRangeData: () => void;
 }
 
 export function computePaperGroupSizeMm(hits: PaperHitPoint[]): number | null {
@@ -452,4 +456,31 @@ export const useRangeStore = create<RangeState>((set, get) => ({
       drillSplitsMs: [],
       resetNonce: s.resetNonce + 1,
     })),
+
+  clearAllRangeData: () => {
+    saveDrillPersonalBests({});
+    set((s) => ({
+      linkedVaultFirearmId: null,
+      linkedAmmoLotId: null,
+      drillPersonalBests: {},
+      sessionStartedAt: null,
+      firstShotTimeMs: null,
+      lastShotAt: null,
+      lastSplitMs: null,
+      shots: [],
+      paperHits: [],
+      totalScore: 0,
+      sessionAmmoSpent: 0,
+      activeDrillId: 'free',
+      drillStatus: 'idle',
+      drillStartTimeMs: null,
+      drillElapsedMs: 0,
+      drillShotsTaken: 0,
+      drillHitsTaken: 0,
+      drillPassed: null,
+      drillIsNewPb: false,
+      drillSplitsMs: [],
+      resetNonce: s.resetNonce + 1,
+    }));
+  },
 }));

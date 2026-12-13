@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { PRESETS } from '../lib/catalog/presets';
 import { auth, authFetch } from '../lib/firebase';
+import { ensureInitialDataWiped } from '../lib/storage-wipe';
 import { savedBuildSchema, sanitizeBuildCompatibility } from '../lib/validation/build-schema';
 import type { SavedBuild } from '../types/build';
 import type { SlotCategory } from '../types/component';
@@ -59,16 +60,13 @@ function createFactorySampleBuilds(): SavedBuild[] {
 }
 
 function loadFromStorage(): SavedBuild[] {
-  if (typeof window === 'undefined') return createFactorySampleBuilds();
+  if (typeof window === 'undefined') return [];
+  ensureInitialDataWiped();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      const samples = createFactorySampleBuilds();
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(samples));
-      return samples;
-    }
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return createFactorySampleBuilds();
+    if (!Array.isArray(parsed)) return [];
 
     const valid: SavedBuild[] = [];
     for (const item of parsed) {
@@ -79,7 +77,7 @@ function loadFromStorage(): SavedBuild[] {
     }
     return valid;
   } catch {
-    return createFactorySampleBuilds();
+    return [];
   }
 }
 
@@ -157,7 +155,7 @@ interface BuildStoreState {
   renameBuild: (id: string, newName: string) => void;
   deleteBuild: (id: string) => void;
   importBuilds: (incoming: SavedBuild[]) => number;
-  clearAllBuilds: () => void;
+  clearAllBuilds: (options?: { skipCloud?: boolean }) => void;
   restoreFactorySamples: () => void;
   setCompareSlot: (index: 0 | 1, buildId: string | null) => void;
   toggleCompareBuild: (buildId: string) => void;
@@ -313,12 +311,14 @@ export const useBuildStore = create<BuildStoreState>((set, get) => ({
     return prepared.length;
   },
 
-  clearAllBuilds: () => {
+  clearAllBuilds: (options) => {
     const existing = get().builds;
     persistToStorage([]);
     set({ builds: [], compareIds: [null, null] });
-    for (const b of existing) {
-      void syncBuildDeleteToCloud(b.id);
+    if (!options?.skipCloud) {
+      for (const b of existing) {
+        void syncBuildDeleteToCloud(b.id);
+      }
     }
   },
 

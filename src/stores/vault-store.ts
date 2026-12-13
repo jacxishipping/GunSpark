@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { PRESETS } from '../lib/catalog/presets';
 import { auth, authFetch } from '../lib/firebase';
+import { ensureInitialDataWiped } from '../lib/storage-wipe';
 import { sanitizeBuildCompatibility } from '../lib/validation/build-schema';
 import type { SlotCategory } from '../types/component';
 import type { ActiveReconstructedModel } from '../types/image-to-3d';
@@ -13,89 +13,6 @@ import type {
 import { usePreferencesStore } from './preferences-store';
 
 const VAULT_STORAGE_KEY = 'true_precision_3d_pro_gun_vault_v1';
-
-function createInitialVaultEntries(): VaultFirearm[] {
-  const now = new Date();
-  const today = now.toISOString().slice(0, 10);
-  const weekAgo = new Date(now.getTime() - 7 * 86400_000).toISOString();
-  const monthAgo = new Date(now.getTime() - 32 * 86400_000).toISOString();
-  const twoMonthsAgo = new Date(now.getTime() - 68 * 86400_000).toISOString();
-
-  return [
-    {
-      id: 'vault-sample-tp19-edc',
-      nickname: 'TP-19 Night Carry',
-      manufacturer: 'True Precision',
-      modelName: 'TP-19 Compact',
-      caliber: '9mm Luger',
-      serialNumber: 'TP19-8842',
-      storageLocation: 'Quick-Access Lockbox',
-      status: 'range-ready',
-      condition: 'Excellent',
-      roundCount: 640,
-      purchasePrice: 1245,
-      acquiredDate: '2025-11-14',
-      lastCleanedAt: today,
-      notes: 'Zeroed micro reflex optic at 15 yards with 124gr FMJ.',
-      isFavorite: true,
-      thumbnailDataUrl: null,
-      platformId: 'compact',
-      globalFinish: PRESETS['edc-style'].globalFinish,
-      equipped: { ...PRESETS['edc-style'].slotsByPlatform.compact.equipped },
-      slotFinishes: { ...PRESETS['edc-style'].slotsByPlatform.compact.finishes },
-      createdAt: twoMonthsAgo,
-      updatedAt: weekAgo,
-    },
-    {
-      id: 'vault-sample-g23-40',
-      nickname: 'Glock 23 · .40 Duty',
-      manufacturer: 'Glock',
-      modelName: 'Glock 23',
-      caliber: '.40 S&W',
-      serialNumber: 'GLK23-4109',
-      storageLocation: 'Main Safe · Rack A',
-      status: 'stored',
-      condition: 'Excellent',
-      roundCount: 1120,
-      purchasePrice: 680,
-      acquiredDate: '2024-06-22',
-      lastCleanedAt: '2026-01-18',
-      notes: 'Austrian matte nitride slide, black textured polymer frame, standard sights.',
-      isFavorite: false,
-      thumbnailDataUrl: null,
-      platformId: 'compact',
-      globalFinish: 'black-nitride',
-      equipped: { ...PRESETS['night-ops'].slotsByPlatform.compact.equipped, OPTIC: null },
-      slotFinishes: {},
-      createdAt: monthAgo,
-      updatedAt: monthAgo,
-    },
-    {
-      id: 'vault-sample-tp17-match',
-      nickname: 'TP-17 Match Gold',
-      manufacturer: 'True Precision',
-      modelName: 'TP-17 Full-Size',
-      caliber: '9mm Luger',
-      serialNumber: 'TP17-2095',
-      storageLocation: 'Main Safe · Rack B',
-      status: 'cleaning',
-      condition: 'Factory New',
-      roundCount: 350,
-      purchasePrice: 1590,
-      acquiredDate: '2026-01-05',
-      lastCleanedAt: '2026-02-02',
-      notes: 'Dual-port compensator setup for USPSA Carry Optics drills; due for bore swab.',
-      isFavorite: true,
-      thumbnailDataUrl: null,
-      platformId: 'fullsize',
-      globalFinish: PRESETS['competition-style'].globalFinish,
-      equipped: { ...PRESETS['competition-style'].slotsByPlatform.fullsize.equipped },
-      slotFinishes: { ...PRESETS['competition-style'].slotsByPlatform.fullsize.finishes },
-      createdAt: twoMonthsAgo,
-      updatedAt: twoMonthsAgo,
-    },
-  ];
-}
 
 function isSafeImageDataUrl(value: unknown): value is string {
   return (
@@ -232,21 +149,18 @@ function sanitizeVaultEntry(raw: unknown): VaultFirearm | null {
 }
 
 function loadVaultFromStorage(): VaultFirearm[] {
-  if (typeof window === 'undefined') return createInitialVaultEntries();
+  if (typeof window === 'undefined') return [];
+  ensureInitialDataWiped();
   try {
     const raw = window.localStorage.getItem(VAULT_STORAGE_KEY);
-    if (!raw) {
-      const seeded = createInitialVaultEntries();
-      window.localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
-    }
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return createInitialVaultEntries();
+    if (!Array.isArray(parsed)) return [];
     return parsed
       .map((item) => sanitizeVaultEntry(item))
       .filter((item): item is VaultFirearm => item !== null);
   } catch {
-    return createInitialVaultEntries();
+    return [];
   }
 }
 
@@ -305,6 +219,7 @@ interface VaultStoreState {
   toggleFavorite: (id: string) => void;
   deleteFirearm: (id: string) => void;
   importFirearms: (incomingRaw: unknown[]) => number;
+  clearAllFirearms: (options?: { skipCloud?: boolean }) => void;
 }
 
 export const useVaultStore = create<VaultStoreState>((set, get) => ({
@@ -485,5 +400,16 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
       void syncVaultUpsertToCloud(item);
     }
     return valid.length;
+  },
+
+  clearAllFirearms: (options) => {
+    const existing = get().firearms;
+    persistVaultToStorage([]);
+    set({ firearms: [] });
+    if (!options?.skipCloud) {
+      for (const item of existing) {
+        void syncVaultDeleteToCloud(item.id);
+      }
+    }
   },
 }));

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { ensureInitialDataWiped } from '../lib/storage-wipe';
 
 export type RangeBagPurpose = 'range-day' | 'competition' | 'training' | 'home-defense';
 
@@ -40,49 +41,17 @@ export const DEFAULT_GEAR_CHECKLIST: RangeBagChecklistItem[] = [
   { id: 'gear-ifak', label: 'Range IFAK / Trauma Kit', checked: true },
 ];
 
-const STARTER_BAGS: RangeBagKit[] = [
-  {
-    id: 'bag-starter-weekend',
-    name: 'Weekend Range Day',
-    purpose: 'range-day',
-    firearmIds: ['vault-starter-duty-compact', 'vault-starter-rimfire-target'],
-    ammoLotId: 'ammo-starter-9mm-fmj',
-    plannedRounds: 150,
-    spareMagCount: 4,
-    checklist: DEFAULT_GEAR_CHECKLIST.map((item) => ({ ...item })),
-    notes: 'Zero verification at 15m + rimfire suppressor warm-up.',
-    updatedAt: '2025-02-18T12:00:00.000Z',
-  },
-  {
-    id: 'bag-starter-uspsa',
-    name: 'USPSA Match Loadout',
-    purpose: 'competition',
-    firearmIds: ['vault-starter-race-full'],
-    ammoLotId: 'ammo-starter-9mm-fmj',
-    plannedRounds: 250,
-    spareMagCount: 5,
-    checklist: [
-      { id: 'uspsa-belt', label: 'Competition Rig, Holster & 4 Mag Pouches', checked: true },
-      { id: 'uspsa-ear', label: 'Active Ear Pro + Foam Plugs', checked: true },
-      { id: 'uspsa-eye', label: 'Clear & Amber Lens Eye Pro', checked: true },
-      { id: 'uspsa-chalk', label: 'Grip Chalk & Microfiber Lens Wipe', checked: false },
-      { id: 'uspsa-tools', label: 'Optic Witness-Mark Check & Spare Battery', checked: true },
-      { id: 'uspsa-water', label: 'Hydration & Match Snacks', checked: false },
-    ],
-    notes: 'Carry Optics division match kit with 250 rds 124gr FMJ.',
-    updatedAt: '2025-02-20T12:00:00.000Z',
-  },
-];
-
 function loadBags(): RangeBagKit[] {
+  if (typeof window === 'undefined') return [];
+  ensureInitialDataWiped();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return STARTER_BAGS;
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return STARTER_BAGS;
+    if (!Array.isArray(parsed)) return [];
     return parsed as RangeBagKit[];
   } catch {
-    return STARTER_BAGS;
+    return [];
   }
 }
 
@@ -104,6 +73,7 @@ interface RangeBagState {
   addChecklistItem: (bagId: string, label: string) => void;
   removeChecklistItem: (bagId: string, itemId: string) => void;
   resetChecklist: (bagId: string) => void;
+  clearAllBags: () => void;
 }
 
 export const useRangeBagStore = create<RangeBagState>((set) => ({
@@ -201,4 +171,9 @@ export const useRangeBagStore = create<RangeBagState>((set) => ({
       saveBags(next);
       return { bags: next };
     }),
+
+  clearAllBags: () => {
+    saveBags([]);
+    set({ bags: [] });
+  },
 }));

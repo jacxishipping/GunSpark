@@ -1,16 +1,54 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Crop,
   Crosshair,
   FlipHorizontal2,
   ImagePlus,
+  Layers,
+  Loader2,
   Plus,
   RotateCcw,
+  Scan,
+  SlidersHorizontal,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
 import type { ImageViewAngle, ReconstructedViewImage } from '../../types/image-to-3d';
 import { PhotoLaserScanOverlay } from './photo-laser-scan-overlay';
+import {
+  CROP_ASPECT_PRESETS,
+  PhotoCropEditor,
+  getDefaultAspectForAngle,
+  getPresetById,
+  type AppliedCropInfo,
+  type CropAspectRatioId,
+} from './photo-crop-editor';
+import {
+  DEFAULT_PHOTO_TONE,
+  PHOTO_TONE_PRESETS,
+  PhotoToneEditor,
+  PhotoToneSliders,
+  bakePhotoTone,
+  buildToneFilterCss,
+  formatToneSummary,
+  isDefaultTone,
+  type PhotoToneAdjustment,
+} from './photo-tone-editor';
+import {
+  analyzeAlphaHistogram,
+  analyzeBackgroundEdges,
+  bakeAlphaFeathering,
+  bakeCenteredSubjectCrop,
+  DEFAULT_ALPHA_FEATHER,
+  formatAlphaFeatherSummary,
+  isDefaultAlphaFeather,
+  type AlphaFeatherSettings,
+  type AlphaHistogramData,
+  type AlphaZone,
+} from '../../lib/utils/edge-auto-crop';
+import { AlphaHistogramPanel } from './alpha-histogram';
 
 export interface UploadedAnglePhoto {
   id: string;
@@ -21,6 +59,18 @@ export interface UploadedAnglePhoto {
   viewAngle: ImageViewAngle;
   originalDataUrl?: string;
   originalMimeType?: string;
+  croppedDataUrl?: string;
+  croppedMimeType?: string;
+  cropInfo?: AppliedCropInfo;
+  alignedDataUrl?: string;
+  alignedMimeType?: string;
+  alignTransform?: AlignmentTransform;
+  toneAdjustment?: PhotoToneAdjustment;
+  alphaFeather?: AlphaFeatherSettings;
+  edgeOverlayDataUrl?: string;
+  thumbEdgeOverlayDataUrl?: string;
+  edgeSummary?: string;
+  featherSummary?: string;
 }
 
 export const VIEW_ANGLE_OPTIONS: Array<{
@@ -432,6 +482,7 @@ interface MultiAnglePhotoUploaderProps {
   compact?: boolean;
   helperText?: string;
   showAlignmentGuide?: boolean;
+  enableAiAutoCrop?: boolean;
 }
 
 export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = ({
@@ -444,34 +495,232 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
   compact = false,
   helperText,
   showAlignmentGuide = false,
+  enableAiAutoCrop = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const preferredAngleRef = useRef<ImageViewAngle | null>(null);
   const dragOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const latestPhotosRef = useRef<UploadedAnglePhoto[]>(photos);
+  latestPhotosRef.current = photos;
+  const toneSeqRef = useRef(0);
+  const featherSeqRef = useRef(0);
+  const featherDebounceRef = useRef<number | null>(null);
+  const histogramDataUrlCacheRef = useRef<Record<string, string>>({});
+  const routineRafRef = useRef<number | null>(null);
+  const routineClearTimerRef = useRef<number | null>(null);
 
   const [isDragging, setIsDragging] = useState(false);
   const [guideEnabled, setGuideEnabled] = useState(true);
   const [emptyGuideAngle, setEmptyGuideAngle] = useState<'primary-side' | 'top-profile'>(
     'primary-side'
   );
-  const [alignTargetId, setAlignTargetId] = useState<string | null>(null);
+  const [defaultCropAspect, setDefaultCropAspect] = useState<'auto' | CropAspectRatioId>('auto');
+  const [defaultTone, setDefaultTone] = useState<PhotoToneAdjustment>(DEFAULT_PHOTO_TONE);
+  const [defaultAlphaFeather, setDefaultAlphaFeather] =
+    useState<AlphaFeatherSettings>(DEFAULT_ALPHA_FEATHER);
+  const [draftFeather, setDraftFeather] = useState<AlphaFeatherSettings>(DEFAULT_ALPHA_FEATHER);
+  const [featherTargetScope, setFeatherTargetScope] = useState<'all' | string>('all');
+  const [applyingFeather, setApplyingFeather] = useState(false);
+  const [histogramsByPhotoId, setHistogramsByPhotoId] = useState<
+    Record<string, AlphaHistogramData>
+  >({});
+  const [mattePreviewEnabled, setMattePreviewEnabled] = useState(false);
+  const [highlightedAlphaZone, setHighlightedAlphaZone] = useState<AlphaZone | null>(null);
+  const [autoCropOnUpload, setAutoCropOnUpload] = useState(false);
+  const [autoCropping, setAutoCropping] = useState(false);
+  const [batchSummary, setBatchSummary] = useState<string | null>(null);
+  const [detectingEdges, setDetectingEdges] = useState(false);
+  const [showEdgeOverlay, setShowEdgeOverlay] = useState(false);
+  const [routineScan, setRoutineScan] = useState<{
+    kind: 'batch-crop' | 'edge-detect';
+    label: string;
+    floor: number;
+    ceiling: number;
+    completed: number;
+    total: number;
+    targetIds: string[];
+    completing: boolean;
+  } | null>(null);
+  const [scanBarProgress, setScanBarProgress] = useState(0);
+  const [editorMode, setEditorMode] = useState<'crop' | 'align' | 'tone' | null>(null);
+  const [activeTargetId, setActiveTargetId] = useState<string | null>(null);
   const [transform, setTransform] = useState<AlignmentTransform>(DEFAULT_TRANSFORM);
   const [applyingAlign, setApplyingAlign] = useState(false);
+  const [applyingTone, setApplyingTone] = useState(false);
 
+  const activeTargetPhoto = photos.find((p) => p.id === activeTargetId) ?? null;
+  const activeCropPhoto = editorMode === 'crop' ? activeTargetPhoto : null;
+  const activeTonePhoto = editorMode === 'tone' ? activeTargetPhoto : null;
   const activeAlignPhoto =
-    showAlignmentGuide && guideEnabled
-      ? photos.find((p) => p.id === alignTargetId) ?? null
-      : null;
+    editorMode === 'align' && showAlignmentGuide && guideEnabled ? activeTargetPhoto : null;
 
   useEffect(() => {
     if (photos.length === 0) {
-      setAlignTargetId(null);
+      setActiveTargetId(null);
+      setEditorMode(null);
       setTransform(DEFAULT_TRANSFORM);
-    } else if (alignTargetId && !photos.some((p) => p.id === alignTargetId)) {
-      setAlignTargetId(null);
-      setTransform(DEFAULT_TRANSFORM);
+      setBatchSummary(null);
+      setFeatherTargetScope('all');
+      setDraftFeather(defaultAlphaFeather);
+      setMattePreviewEnabled(false);
+      setHighlightedAlphaZone(null);
+      histogramDataUrlCacheRef.current = {};
+      setHistogramsByPhotoId({});
+      if (routineClearTimerRef.current !== null) {
+        window.clearTimeout(routineClearTimerRef.current);
+        routineClearTimerRef.current = null;
+      }
+      setRoutineScan(null);
+      setScanBarProgress(0);
+    } else {
+      if (activeTargetId && !photos.some((p) => p.id === activeTargetId)) {
+        setActiveTargetId(photos[0].id);
+        setTransform(DEFAULT_TRANSFORM);
+      }
+      if (featherTargetScope !== 'all' && !photos.some((p) => p.id === featherTargetScope)) {
+        setFeatherTargetScope('all');
+        setDraftFeather(photos[0]?.alphaFeather ?? DEFAULT_ALPHA_FEATHER);
+      }
     }
-  }, [photos, alignTargetId]);
+  }, [photos, activeTargetId, featherTargetScope, defaultAlphaFeather]);
+
+  useEffect(() => {
+    if (!enableAiAutoCrop || photos.length === 0) return;
+
+    let cancelled = false;
+    const currentIds = new Set(photos.map((p) => p.id));
+    const dirtyPhotos = photos.filter(
+      (p) => histogramDataUrlCacheRef.current[p.id] !== p.dataUrl
+    );
+
+    if (dirtyPhotos.length === 0) {
+      // Prune removed photos if any
+      const staleIds = Object.keys(histogramDataUrlCacheRef.current).filter(
+        (id) => !currentIds.has(id)
+      );
+      if (staleIds.length > 0) {
+        for (const id of staleIds) delete histogramDataUrlCacheRef.current[id];
+        setHistogramsByPhotoId((prev) => {
+          const next = { ...prev };
+          for (const id of staleIds) delete next[id];
+          return next;
+        });
+      }
+      return;
+    }
+
+    void Promise.all(
+      dirtyPhotos.map(async (p) => {
+        try {
+          const data = await analyzeAlphaHistogram(p.dataUrl);
+          return { id: p.id, dataUrl: p.dataUrl, data };
+        } catch {
+          return null;
+        }
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      setHistogramsByPhotoId((prev) => {
+        const next: Record<string, AlphaHistogramData> = {};
+        for (const id of Object.keys(prev)) {
+          if (currentIds.has(id)) next[id] = prev[id];
+          else delete histogramDataUrlCacheRef.current[id];
+        }
+        for (const item of results) {
+          if (!item || !currentIds.has(item.id)) continue;
+          next[item.id] = item.data;
+          histogramDataUrlCacheRef.current[item.id] = item.dataUrl;
+        }
+        return next;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [enableAiAutoCrop, photos]);
+
+  useEffect(() => {
+    return () => {
+      if (routineRafRef.current !== null) {
+        window.cancelAnimationFrame(routineRafRef.current);
+      }
+      if (routineClearTimerRef.current !== null) {
+        window.clearTimeout(routineClearTimerRef.current);
+      }
+      if (featherDebounceRef.current !== null) {
+        window.clearTimeout(featherDebounceRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!routineScan) {
+      if (routineRafRef.current !== null) {
+        window.cancelAnimationFrame(routineRafRef.current);
+        routineRafRef.current = null;
+      }
+      return;
+    }
+
+    let lastTs = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.08, Math.max(0.008, (now - lastTs) / 1000));
+      lastTs = now;
+
+      setScanBarProgress((prev) => {
+        const { floor, ceiling, completing } = routineScan;
+        if (completing) {
+          if (prev >= 99.6) return 100;
+          return prev + (100 - prev) * Math.min(1, dt * 14);
+        }
+        if (prev < floor) {
+          return prev + (floor - prev) * Math.min(1, dt * 11);
+        }
+        const headroom = Math.max(0, ceiling - prev);
+        return Math.min(ceiling, prev + headroom * Math.min(1, dt * 1.45));
+      });
+
+      routineRafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    routineRafRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (routineRafRef.current !== null) {
+        window.cancelAnimationFrame(routineRafRef.current);
+        routineRafRef.current = null;
+      }
+    };
+  }, [routineScan]);
+
+  const composeWithTone = async (
+    geomUrl: string,
+    geomMime: string,
+    tone?: PhotoToneAdjustment
+  ): Promise<{ dataUrl: string; mimeType: string; base64: string }> => {
+    if (tone && !isDefaultTone(tone)) {
+      return bakePhotoTone(geomUrl, geomMime, tone);
+    }
+    const parsed = parseDataUrl(geomUrl);
+    return {
+      dataUrl: geomUrl,
+      mimeType: parsed?.mimeType ?? geomMime,
+      base64: parsed?.base64 ?? geomUrl.slice(geomUrl.indexOf(',') + 1),
+    };
+  };
+
+  const composePhotoPipeline = async (
+    geomUrl: string,
+    geomMime: string,
+    tone?: PhotoToneAdjustment,
+    alphaFeather?: AlphaFeatherSettings
+  ): Promise<{ dataUrl: string; mimeType: string; base64: string }> => {
+    const toned = await composeWithTone(geomUrl, geomMime, tone);
+    if (enableAiAutoCrop && alphaFeather && !isDefaultAlphaFeather(alphaFeather)) {
+      return bakeAlphaFeathering(toned.dataUrl, toned.mimeType, alphaFeather);
+    }
+    return toned;
+  };
 
   const pickNextAngle = (current: UploadedAnglePhoto[]): ImageViewAngle => {
     const preferred = preferredAngleRef.current;
@@ -511,6 +760,7 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
 
     const accepted = incoming.slice(0, remainingSlots);
     const nextPhotos = [...photos];
+    let firstAddedId: string | null = null;
 
     for (const file of accepted) {
       if (!ALLOWED_MIMES.has(file.type)) {
@@ -526,15 +776,32 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
         const rawUrl = await readFileAsDataUrl(file);
         const prepared = await resizePhotoDataUrlIfNeeded(rawUrl, file.type, 1280);
         const angle = pickNextAngle(nextPhotos);
+        const newId = `angle-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        if (!firstAddedId) firstAddedId = newId;
+
+        const hasBaselineTone = !isDefaultTone(defaultTone);
+        const hasBaselineFeather = enableAiAutoCrop && !isDefaultAlphaFeather(defaultAlphaFeather);
+        const output = await composePhotoPipeline(
+          prepared.dataUrl,
+          prepared.mimeType,
+          hasBaselineTone ? defaultTone : undefined,
+          hasBaselineFeather ? defaultAlphaFeather : undefined
+        );
+
         nextPhotos.push({
-          id: `angle-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-          dataUrl: prepared.dataUrl,
-          base64: prepared.base64,
-          mimeType: prepared.mimeType,
+          id: newId,
+          dataUrl: output.dataUrl,
+          base64: output.base64,
+          mimeType: output.mimeType,
           name: file.name,
           viewAngle: angle,
           originalDataUrl: prepared.dataUrl,
           originalMimeType: prepared.mimeType,
+          toneAdjustment: hasBaselineTone ? { ...defaultTone } : undefined,
+          alphaFeather: hasBaselineFeather ? { ...defaultAlphaFeather } : undefined,
+          featherSummary: hasBaselineFeather
+            ? formatAlphaFeatherSummary(defaultAlphaFeather) ?? undefined
+            : undefined,
         });
       } catch (err) {
         onError?.(err instanceof Error ? err.message : `Unable to read ${file.name}.`);
@@ -543,46 +810,215 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
 
     preferredAngleRef.current = null;
     onChange(nextPhotos);
+
+    if (firstAddedId && photos.length === 0) {
+      setActiveTargetId(firstAddedId);
+      setEditorMode('crop');
+    } else if (firstAddedId && !editorMode) {
+      setActiveTargetId(firstAddedId);
+      setEditorMode('crop');
+    }
+
+    if (enableAiAutoCrop && autoCropOnUpload && firstAddedId) {
+      await runAutoCropForPhotos('side-top', nextPhotos);
+    }
   };
 
   const removePhoto = (id: string) => {
     if (scanning) return;
-    if (alignTargetId === id) {
-      setAlignTargetId(null);
+    if (activeTargetId === id) {
+      setActiveTargetId(null);
+      setEditorMode(null);
       setTransform(DEFAULT_TRANSFORM);
     }
+    setBatchSummary(null);
     onChange(photos.filter((p) => p.id !== id));
   };
 
   const updateAngle = (id: string, viewAngle: ImageViewAngle) => {
     if (scanning) return;
+    setBatchSummary(null);
     onChange(photos.map((p) => (p.id === id ? { ...p, viewAngle } : p)));
+  };
+
+  const openCropEditor = (photoId: string) => {
+    if (scanning) return;
+    if (editorMode === 'crop' && activeTargetId === photoId) {
+      setEditorMode(null);
+      return;
+    }
+    setActiveTargetId(photoId);
+    setEditorMode('crop');
+  };
+
+  const openToneEditor = (photoId: string) => {
+    if (scanning) return;
+    if (editorMode === 'tone' && activeTargetId === photoId) {
+      setEditorMode(null);
+      return;
+    }
+    setActiveTargetId(photoId);
+    setEditorMode('tone');
   };
 
   const openCalibrator = (photoId: string) => {
     if (scanning) return;
     setGuideEnabled(true);
-    setAlignTargetId((prev) => (prev === photoId ? null : photoId));
+    if (editorMode === 'align' && activeTargetId === photoId) {
+      setEditorMode(null);
+      setTransform(DEFAULT_TRANSFORM);
+      return;
+    }
+    setActiveTargetId(photoId);
+    setEditorMode('align');
     setTransform(DEFAULT_TRANSFORM);
+  };
+
+  const handleApplyCrop = async (
+    photoId: string,
+    result: {
+      dataUrl: string;
+      mimeType: string;
+      base64: string;
+      cropInfo: AppliedCropInfo;
+    }
+  ) => {
+    const target = latestPhotosRef.current.find((p) => p.id === photoId);
+    if (!target) return;
+    try {
+      let alignedUrl: string | undefined;
+      let alignedMime: string | undefined;
+      if (target.alignTransform) {
+        const bakedAlign = await bakeAlignedPhoto(
+          result.dataUrl,
+          result.mimeType,
+          target.alignTransform
+        );
+        alignedUrl = bakedAlign.dataUrl;
+        alignedMime = bakedAlign.mimeType;
+      }
+
+      const geomUrl = alignedUrl ?? result.dataUrl;
+      const geomMime = alignedMime ?? result.mimeType;
+      const finalImg = await composePhotoPipeline(
+        geomUrl,
+        geomMime,
+        target.toneAdjustment,
+        target.alphaFeather
+      );
+      const thumbEdge =
+        enableAiAutoCrop && showEdgeOverlay ? await analyzeBackgroundEdges(finalImg.dataUrl) : null;
+
+      onChange(
+        latestPhotosRef.current.map((p) =>
+          p.id === photoId
+            ? {
+                ...p,
+                dataUrl: finalImg.dataUrl,
+                base64: finalImg.base64,
+                mimeType: finalImg.mimeType,
+                croppedDataUrl: result.dataUrl,
+                croppedMimeType: result.mimeType,
+                cropInfo: result.cropInfo,
+                alignedDataUrl: alignedUrl,
+                alignedMimeType: alignedMime,
+                thumbEdgeOverlayDataUrl: thumbEdge?.edgeOverlayDataUrl,
+                originalDataUrl: p.originalDataUrl ?? p.dataUrl,
+                originalMimeType: p.originalMimeType ?? p.mimeType,
+              }
+            : p
+        )
+      );
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Unable to apply crop.');
+    }
+  };
+
+  const handleResetCrop = async (photoId: string) => {
+    const target = latestPhotosRef.current.find((p) => p.id === photoId);
+    if (!target) return;
+    const origUrl = target.originalDataUrl ?? target.dataUrl;
+    const origMime = target.originalMimeType ?? target.mimeType;
+    try {
+      let alignedUrl: string | undefined;
+      let alignedMime: string | undefined;
+      if (target.alignTransform) {
+        const bakedAlign = await bakeAlignedPhoto(origUrl, origMime, target.alignTransform);
+        alignedUrl = bakedAlign.dataUrl;
+        alignedMime = bakedAlign.mimeType;
+      }
+
+      const geomUrl = alignedUrl ?? origUrl;
+      const geomMime = alignedMime ?? origMime;
+      const finalImg = await composePhotoPipeline(
+        geomUrl,
+        geomMime,
+        target.toneAdjustment,
+        target.alphaFeather
+      );
+      const thumbEdge =
+        enableAiAutoCrop && showEdgeOverlay ? await analyzeBackgroundEdges(finalImg.dataUrl) : null;
+
+      onChange(
+        latestPhotosRef.current.map((p) =>
+          p.id === photoId
+            ? {
+                ...p,
+                dataUrl: finalImg.dataUrl,
+                base64: finalImg.base64,
+                mimeType: finalImg.mimeType,
+                croppedDataUrl: undefined,
+                croppedMimeType: undefined,
+                cropInfo: undefined,
+                alignedDataUrl: alignedUrl,
+                alignedMimeType: alignedMime,
+                thumbEdgeOverlayDataUrl: thumbEdge?.edgeOverlayDataUrl,
+                edgeSummary: undefined,
+              }
+            : p
+        )
+      );
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Unable to reset crop.');
+    }
   };
 
   const handleApplyAlignment = async () => {
     if (!activeAlignPhoto || applyingAlign) return;
     setApplyingAlign(true);
     try {
-      const srcUrl = activeAlignPhoto.originalDataUrl ?? activeAlignPhoto.dataUrl;
-      const srcMime = activeAlignPhoto.originalMimeType ?? activeAlignPhoto.mimeType;
-      const baked = await bakeAlignedPhoto(srcUrl, srcMime, transform);
+      const srcUrl =
+        activeAlignPhoto.croppedDataUrl ??
+        activeAlignPhoto.originalDataUrl ??
+        activeAlignPhoto.dataUrl;
+      const srcMime =
+        activeAlignPhoto.croppedMimeType ??
+        activeAlignPhoto.originalMimeType ??
+        activeAlignPhoto.mimeType;
+      const bakedAlign = await bakeAlignedPhoto(srcUrl, srcMime, transform);
+      const finalImg = await composePhotoPipeline(
+        bakedAlign.dataUrl,
+        bakedAlign.mimeType,
+        activeAlignPhoto.toneAdjustment,
+        activeAlignPhoto.alphaFeather
+      );
+      const savedTransform = { ...transform };
+      const thumbEdge =
+        enableAiAutoCrop && showEdgeOverlay ? await analyzeBackgroundEdges(finalImg.dataUrl) : null;
       onChange(
-        photos.map((p) =>
+        latestPhotosRef.current.map((p) =>
           p.id === activeAlignPhoto.id
             ? {
                 ...p,
-                dataUrl: baked.dataUrl,
-                base64: baked.base64,
-                mimeType: baked.mimeType,
-                originalDataUrl: srcUrl,
-                originalMimeType: srcMime,
+                dataUrl: finalImg.dataUrl,
+                base64: finalImg.base64,
+                mimeType: finalImg.mimeType,
+                alignedDataUrl: bakedAlign.dataUrl,
+                alignedMimeType: bakedAlign.mimeType,
+                alignTransform: savedTransform,
+                thumbEdgeOverlayDataUrl: thumbEdge?.edgeOverlayDataUrl,
+                originalDataUrl: p.originalDataUrl ?? srcUrl,
+                originalMimeType: p.originalMimeType ?? srcMime,
               }
             : p
         )
@@ -595,31 +1031,525 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
     }
   };
 
-  const handleResetAlignment = () => {
+  const handleResetAlignment = async () => {
     if (!activeAlignPhoto) return;
     setTransform(DEFAULT_TRANSFORM);
-    const origUrl = activeAlignPhoto.originalDataUrl;
-    const origMime = activeAlignPhoto.originalMimeType ?? activeAlignPhoto.mimeType;
-    if (origUrl && origUrl !== activeAlignPhoto.dataUrl) {
-      const parsed = parseDataUrl(origUrl);
-      if (parsed) {
-        onChange(
-          photos.map((p) =>
-            p.id === activeAlignPhoto.id
-              ? {
-                  ...p,
-                  dataUrl: origUrl,
-                  base64: parsed.base64,
-                  mimeType: origMime,
-                }
-              : p
-          )
-        );
+    const baseUrl = activeAlignPhoto.croppedDataUrl ?? activeAlignPhoto.originalDataUrl;
+    const baseMime =
+      activeAlignPhoto.croppedMimeType ??
+      activeAlignPhoto.originalMimeType ??
+      activeAlignPhoto.mimeType;
+    if (!baseUrl) return;
+    try {
+      const finalImg = await composePhotoPipeline(
+        baseUrl,
+        baseMime,
+        activeAlignPhoto.toneAdjustment,
+        activeAlignPhoto.alphaFeather
+      );
+      onChange(
+        latestPhotosRef.current.map((p) =>
+          p.id === activeAlignPhoto.id
+            ? {
+                ...p,
+                dataUrl: finalImg.dataUrl,
+                base64: finalImg.base64,
+                mimeType: finalImg.mimeType,
+                alignedDataUrl: undefined,
+                alignedMimeType: undefined,
+                alignTransform: undefined,
+              }
+            : p
+        )
+      );
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Unable to reset alignment.');
+    }
+  };
+
+  const handleCommitTone = async (photoId: string, nextTone: PhotoToneAdjustment) => {
+    const seq = ++toneSeqRef.current;
+    const target = latestPhotosRef.current.find((p) => p.id === photoId);
+    if (!target) return;
+    setApplyingTone(true);
+    try {
+      const geomUrl =
+        target.alignedDataUrl ??
+        target.croppedDataUrl ??
+        target.originalDataUrl ??
+        target.dataUrl;
+      const geomMime =
+        target.alignedMimeType ??
+        target.croppedMimeType ??
+        target.originalMimeType ??
+        target.mimeType;
+      const finalImg = await composePhotoPipeline(geomUrl, geomMime, nextTone, target.alphaFeather);
+      if (seq !== toneSeqRef.current) return;
+      const cleanTone = isDefaultTone(nextTone) ? undefined : { ...nextTone };
+      onChange(
+        latestPhotosRef.current.map((p) =>
+          p.id === photoId
+            ? {
+                ...p,
+                dataUrl: finalImg.dataUrl,
+                base64: finalImg.base64,
+                mimeType: finalImg.mimeType,
+                toneAdjustment: cleanTone,
+              }
+            : p
+        )
+      );
+    } catch (err) {
+      if (seq === toneSeqRef.current) {
+        onError?.(err instanceof Error ? err.message : 'Unable to adjust image tone.');
+      }
+    } finally {
+      if (seq === toneSeqRef.current) {
+        setApplyingTone(false);
       }
     }
   };
 
+  const handleApplyToneToAll = async (nextTone: PhotoToneAdjustment) => {
+    const seq = ++toneSeqRef.current;
+    const current = latestPhotosRef.current;
+    if (current.length === 0) return;
+    setApplyingTone(true);
+    try {
+      const cleanTone = isDefaultTone(nextTone) ? undefined : { ...nextTone };
+      const updated = await Promise.all(
+        current.map(async (p) => {
+          const geomUrl = p.alignedDataUrl ?? p.croppedDataUrl ?? p.originalDataUrl ?? p.dataUrl;
+          const geomMime = p.alignedMimeType ?? p.croppedMimeType ?? p.originalMimeType ?? p.mimeType;
+          const finalImg = await composePhotoPipeline(geomUrl, geomMime, nextTone, p.alphaFeather);
+          return {
+            ...p,
+            dataUrl: finalImg.dataUrl,
+            base64: finalImg.base64,
+            mimeType: finalImg.mimeType,
+            toneAdjustment: cleanTone,
+          };
+        })
+      );
+      if (seq !== toneSeqRef.current) return;
+      onChange(updated);
+    } catch (err) {
+      if (seq === toneSeqRef.current) {
+        onError?.(err instanceof Error ? err.message : 'Unable to apply tone to all photos.');
+      }
+    } finally {
+      if (seq === toneSeqRef.current) {
+        setApplyingTone(false);
+      }
+    }
+  };
+
+  const commitAlphaFeather = async (
+    nextSettings: AlphaFeatherSettings,
+    scope: 'all' | string = featherTargetScope
+  ) => {
+    if (!enableAiAutoCrop || scanning) return;
+    const seq = ++featherSeqRef.current;
+    const current = latestPhotosRef.current;
+    if (current.length === 0) return;
+
+    setApplyingFeather(true);
+    try {
+      const cleanFeather = isDefaultAlphaFeather(nextSettings) ? undefined : { ...nextSettings };
+      const summary = cleanFeather ? formatAlphaFeatherSummary(cleanFeather) ?? undefined : undefined;
+      const updated = await Promise.all(
+        current.map(async (p) => {
+          if (scope !== 'all' && p.id !== scope) return p;
+          const geomUrl = p.alignedDataUrl ?? p.croppedDataUrl ?? p.originalDataUrl ?? p.dataUrl;
+          const geomMime = p.alignedMimeType ?? p.croppedMimeType ?? p.originalMimeType ?? p.mimeType;
+          const finalImg = await composePhotoPipeline(
+            geomUrl,
+            geomMime,
+            p.toneAdjustment,
+            cleanFeather
+          );
+          const thumbEdge =
+            showEdgeOverlay ? await analyzeBackgroundEdges(finalImg.dataUrl) : null;
+          return {
+            ...p,
+            dataUrl: finalImg.dataUrl,
+            base64: finalImg.base64,
+            mimeType: finalImg.mimeType,
+            alphaFeather: cleanFeather,
+            featherSummary: summary,
+            thumbEdgeOverlayDataUrl: thumbEdge?.edgeOverlayDataUrl ?? p.thumbEdgeOverlayDataUrl,
+          };
+        })
+      );
+      if (seq !== featherSeqRef.current) return;
+      onChange(updated);
+    } catch (err) {
+      if (seq === featherSeqRef.current) {
+        onError?.(err instanceof Error ? err.message : 'Unable to apply alpha feathering.');
+      }
+    } finally {
+      if (seq === featherSeqRef.current) {
+        setApplyingFeather(false);
+      }
+    }
+  };
+
+  const handleFeatherSliderChange = (nextSettings: AlphaFeatherSettings, immediate = false) => {
+    setDraftFeather(nextSettings);
+    if (featherTargetScope === 'all') {
+      setDefaultAlphaFeather(nextSettings);
+    }
+    if (featherDebounceRef.current !== null) {
+      window.clearTimeout(featherDebounceRef.current);
+      featherDebounceRef.current = null;
+    }
+    if (immediate) {
+      void commitAlphaFeather(nextSettings, featherTargetScope);
+    } else {
+      featherDebounceRef.current = window.setTimeout(() => {
+        featherDebounceRef.current = null;
+        void commitAlphaFeather(nextSettings, featherTargetScope);
+      }, 110);
+    }
+  };
+
+  const runAutoCropForPhotos = async (
+    targetMode: 'side-top' | string[],
+    sourceList?: UploadedAnglePhoto[]
+  ) => {
+    const baseList = sourceList ?? latestPhotosRef.current;
+    if (!enableAiAutoCrop || baseList.length === 0 || autoCropping || scanning) return;
+
+    const sideTopOnly = baseList.filter(
+      (p) =>
+        p.viewAngle === 'primary-side' ||
+        p.viewAngle === 'opposite-side' ||
+        p.viewAngle === 'top-profile'
+    );
+    const targetSubset =
+      targetMode === 'side-top'
+        ? sideTopOnly.length > 0
+          ? sideTopOnly
+          : baseList
+        : baseList.filter((p) => targetMode.includes(p.id));
+
+    if (targetSubset.length === 0) return;
+
+    if (routineClearTimerRef.current !== null) {
+      window.clearTimeout(routineClearTimerRef.current);
+      routineClearTimerRef.current = null;
+    }
+
+    const targetIds = targetSubset.map((p) => p.id);
+    const totalCount = targetSubset.length;
+
+    setAutoCropping(true);
+    setScanBarProgress(6);
+    setRoutineScan({
+      kind: 'batch-crop',
+      label:
+        targetMode === 'side-top'
+          ? `Scanning ${totalCount} profile photo${totalCount > 1 ? 's' : ''} for subject boundaries...`
+          : 'Scanning subject boundaries...',
+      floor: 12,
+      ceiling: 56,
+      completed: 0,
+      total: totalCount,
+      targetIds,
+      completing: false,
+    });
+    onError?.(null);
+
+    try {
+      const requestImages = targetSubset.map((p) => {
+        const origUrl = p.originalDataUrl ?? p.dataUrl;
+        const parsed = parseDataUrl(origUrl);
+        return {
+          imageBase64: parsed?.base64 ?? p.base64,
+          mimeType: p.originalMimeType ?? parsed?.mimeType ?? p.mimeType,
+          viewAngle: p.viewAngle,
+        };
+      });
+
+      const res = await fetch('/api/ai/auto-crop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ images: requestImages }),
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        crops?: Array<{
+          index: number;
+          xMin: number;
+          yMin: number;
+          xMax: number;
+          yMax: number;
+          suggestedAspect: CropAspectRatioId;
+          backgroundType: string;
+          subjectLabel: string;
+          confidence: number;
+        }>;
+        error?: string;
+      };
+
+      if (!res.ok || !Array.isArray(payload.crops)) {
+        throw new Error(payload.error || 'AI auto-crop could not detect subject framing.');
+      }
+
+      setRoutineScan({
+        kind: 'batch-crop',
+        label: `Detecting edges & centering boundaries (0/${totalCount})...`,
+        floor: 58,
+        ceiling: 94,
+        completed: 0,
+        total: totalCount,
+        targetIds,
+        completing: false,
+      });
+
+      let finishedCount = 0;
+      const processedSubset = await Promise.all(
+        targetSubset.map(async (photo, idx) => {
+          const origUrl = photo.originalDataUrl ?? photo.dataUrl;
+          const origMime = photo.originalMimeType ?? photo.mimeType;
+          const aiCrop = payload.crops?.find((c) => c.index === idx) ?? payload.crops?.[idx];
+          if (!aiCrop) {
+            finishedCount += 1;
+            return photo;
+          }
+
+          const chosenAspectId: CropAspectRatioId =
+            defaultCropAspect !== 'auto'
+              ? defaultCropAspect
+              : aiCrop.suggestedAspect || getDefaultAspectForAngle(photo.viewAngle);
+          const preset = getPresetById(chosenAspectId);
+
+          const edgeAnalysis = await analyzeBackgroundEdges(origUrl, {
+            x: aiCrop.xMin,
+            y: aiCrop.yMin,
+            w: Math.max(0.1, aiCrop.xMax - aiCrop.xMin),
+            h: Math.max(0.1, aiCrop.yMax - aiCrop.yMin),
+          });
+
+          const bakedCrop = await bakeCenteredSubjectCrop(
+            origUrl,
+            origMime,
+            aiCrop,
+            edgeAnalysis.edgeBounds,
+            preset.ratio
+          );
+
+          let alignedUrl: string | undefined;
+          let alignedMime: string | undefined;
+          if (photo.alignTransform) {
+            const bakedAlign = await bakeAlignedPhoto(
+              bakedCrop.dataUrl,
+              bakedCrop.mimeType,
+              photo.alignTransform
+            );
+            alignedUrl = bakedAlign.dataUrl;
+            alignedMime = bakedAlign.mimeType;
+          }
+
+          const geomUrl = alignedUrl ?? bakedCrop.dataUrl;
+          const geomMime = alignedMime ?? bakedCrop.mimeType;
+          const activeFeather =
+            photo.alphaFeather ??
+            (!isDefaultAlphaFeather(defaultAlphaFeather) ? defaultAlphaFeather : undefined);
+          const finalImg = await composePhotoPipeline(
+            geomUrl,
+            geomMime,
+            photo.toneAdjustment,
+            activeFeather
+          );
+          const thumbEdge = await analyzeBackgroundEdges(finalImg.dataUrl);
+
+          finishedCount += 1;
+          const nextFloor = Math.min(95, 58 + Math.round((finishedCount / totalCount) * 36));
+          setRoutineScan({
+            kind: 'batch-crop',
+            label: `Detecting edges & centering boundaries (${finishedCount}/${totalCount})...`,
+            floor: nextFloor,
+            ceiling: Math.min(97, nextFloor + 4),
+            completed: finishedCount,
+            total: totalCount,
+            targetIds,
+            completing: false,
+          });
+
+          return {
+            ...photo,
+            dataUrl: finalImg.dataUrl,
+            base64: finalImg.base64,
+            mimeType: finalImg.mimeType,
+            originalDataUrl: origUrl,
+            originalMimeType: origMime,
+            croppedDataUrl: bakedCrop.dataUrl,
+            croppedMimeType: bakedCrop.mimeType,
+            cropInfo: {
+              aspectId: chosenAspectId,
+              aspectLabel: preset.ratio ? preset.shortLabel : 'Centered',
+              widthPx: bakedCrop.widthPx,
+              heightPx: bakedCrop.heightPx,
+              rect: bakedCrop.rect,
+            },
+            alignedDataUrl: alignedUrl,
+            alignedMimeType: alignedMime,
+            edgeOverlayDataUrl: edgeAnalysis.edgeOverlayDataUrl,
+            thumbEdgeOverlayDataUrl: thumbEdge.edgeOverlayDataUrl,
+            edgeSummary: `Centered · ${Math.round(aiCrop.confidence * 100)}%`,
+          } satisfies UploadedAnglePhoto;
+        })
+      );
+
+      const updatedById = new Map(processedSubset.map((p) => [p.id, p]));
+      const currentList = sourceList ?? latestPhotosRef.current;
+      const merged = currentList.map((p) => updatedById.get(p.id) ?? p);
+
+      onChange(merged);
+      setShowEdgeOverlay(true);
+
+      if (targetMode === 'side-top') {
+        const sideCount = processedSubset.filter(
+          (p) => p.viewAngle === 'primary-side' || p.viewAngle === 'opposite-side'
+        ).length;
+        const topCount = processedSubset.filter((p) => p.viewAngle === 'top-profile').length;
+        if (sideCount > 0 && topCount > 0) {
+          setBatchSummary(
+            `Centered ${sideCount} side & ${topCount} top profile${sideCount + topCount > 1 ? 's' : ''}`
+          );
+        } else if (sideCount > 0) {
+          setBatchSummary(`Centered ${sideCount} side profile${sideCount > 1 ? 's' : ''}`);
+        } else if (topCount > 0) {
+          setBatchSummary(`Centered ${topCount} top profile${topCount > 1 ? 's' : ''}`);
+        } else {
+          setBatchSummary(
+            `Centered ${processedSubset.length} photo${processedSubset.length > 1 ? 's' : ''}`
+          );
+        }
+      }
+
+      if (processedSubset[0]) {
+        setActiveTargetId((prev) => prev ?? processedSubset[0].id);
+        setEditorMode('crop');
+      }
+
+      setRoutineScan({
+        kind: 'batch-crop',
+        label: 'Subject boundaries centered',
+        floor: 100,
+        ceiling: 100,
+        completed: totalCount,
+        total: totalCount,
+        targetIds,
+        completing: true,
+      });
+      routineClearTimerRef.current = window.setTimeout(() => {
+        routineClearTimerRef.current = null;
+        setRoutineScan(null);
+        setScanBarProgress(0);
+      }, 480);
+    } catch (err) {
+      setRoutineScan(null);
+      setScanBarProgress(0);
+      onError?.(err instanceof Error ? err.message : 'Batch auto-crop failed.');
+    } finally {
+      setAutoCropping(false);
+    }
+  };
+
+  const handleToggleEdgeDetection = async () => {
+    if (!enableAiAutoCrop || scanning || detectingEdges) return;
+    if (showEdgeOverlay) {
+      setShowEdgeOverlay(false);
+      return;
+    }
+
+    const current = latestPhotosRef.current;
+    if (current.length === 0) return;
+
+    if (routineClearTimerRef.current !== null) {
+      window.clearTimeout(routineClearTimerRef.current);
+      routineClearTimerRef.current = null;
+    }
+
+    const totalCount = current.length;
+    const targetIds = current.map((p) => p.id);
+    setDetectingEdges(true);
+    setScanBarProgress(8);
+    setRoutineScan({
+      kind: 'edge-detect',
+      label: `Scanning background edges (0/${totalCount})...`,
+      floor: 18,
+      ceiling: 90,
+      completed: 0,
+      total: totalCount,
+      targetIds,
+      completing: false,
+    });
+
+    try {
+      let finishedCount = 0;
+      const updated = await Promise.all(
+        current.map(async (photo) => {
+          const origUrl = photo.originalDataUrl ?? photo.dataUrl;
+          const origEdge = photo.edgeOverlayDataUrl
+            ? null
+            : await analyzeBackgroundEdges(origUrl, photo.cropInfo?.rect ?? null);
+          const thumbEdge = await analyzeBackgroundEdges(photo.dataUrl);
+          finishedCount += 1;
+          const nextFloor = Math.min(94, 22 + Math.round((finishedCount / totalCount) * 72));
+          setRoutineScan({
+            kind: 'edge-detect',
+            label: `Scanning background edges (${finishedCount}/${totalCount})...`,
+            floor: nextFloor,
+            ceiling: Math.min(97, nextFloor + 4),
+            completed: finishedCount,
+            total: totalCount,
+            targetIds,
+            completing: false,
+          });
+          return {
+            ...photo,
+            edgeOverlayDataUrl: photo.edgeOverlayDataUrl ?? origEdge?.edgeOverlayDataUrl,
+            thumbEdgeOverlayDataUrl: thumbEdge.edgeOverlayDataUrl,
+            edgeSummary: photo.edgeSummary ?? `Edges ${thumbEdge.edgeCoveragePct}%`,
+          };
+        })
+      );
+      onChange(updated);
+      setShowEdgeOverlay(true);
+      setRoutineScan({
+        kind: 'edge-detect',
+        label: 'Edge contours detected',
+        floor: 100,
+        ceiling: 100,
+        completed: totalCount,
+        total: totalCount,
+        targetIds,
+        completing: true,
+      });
+      routineClearTimerRef.current = window.setTimeout(() => {
+        routineClearTimerRef.current = null;
+        setRoutineScan(null);
+        setScanBarProgress(0);
+      }, 460);
+    } catch (err) {
+      setRoutineScan(null);
+      setScanBarProgress(0);
+      onError?.(err instanceof Error ? err.message : 'Unable to detect background edges.');
+    } finally {
+      setDetectingEdges(false);
+    }
+  };
+
   const coveredAngles = new Set(photos.map((p) => p.viewAngle));
+  const sideTopProfileCount = photos.filter(
+    (p) =>
+      p.viewAngle === 'primary-side' ||
+      p.viewAngle === 'opposite-side' ||
+      p.viewAngle === 'top-profile'
+  ).length;
 
   return (
     <div className="space-y-2.5">
@@ -702,6 +1632,193 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
             </div>
           </div>
 
+          {/* Crop Aspect Ratio Constraint Preset Selector */}
+          <div className="rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#111827]">
+                <Crop className="h-3.5 w-3.5 text-[#4F46E5]" />
+                Crop &amp; Aspect Ratio Constraint
+              </span>
+              <span className="text-[10px] text-[#64748B]">
+                Auto: 16:10 Side · 3:1 Top · 1:1 Front
+              </span>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setDefaultCropAspect('auto')}
+                className={`rounded border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                  defaultCropAspect === 'auto'
+                    ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                    : 'border-[#E5E7EB] bg-white text-[#475569] hover:text-[#111827]'
+                }`}
+              >
+                Auto by Angle
+              </button>
+              {CROP_ASPECT_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setDefaultCropAspect(preset.id)}
+                  title={preset.label}
+                  className={`rounded border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                    defaultCropAspect === preset.id
+                      ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                      : 'border-[#E5E7EB] bg-white text-[#475569] hover:text-[#111827]'
+                  }`}
+                >
+                  {preset.shortLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Baseline Brightness, Contrast & Saturation Sliders inside empty dropzone */}
+          <div className="rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] p-2.5">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#111827]">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#4F46E5]" />
+                Brightness, Contrast &amp; Saturation
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {PHOTO_TONE_PRESETS.slice(0, 3).map((preset) => {
+                  const active =
+                    defaultTone.brightness === preset.tone.brightness &&
+                    defaultTone.contrast === preset.tone.contrast &&
+                    defaultTone.saturation === preset.tone.saturation;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setDefaultTone(preset.tone)}
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                          : 'border-[#E5E7EB] bg-white text-[#475569] hover:text-[#111827]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+                {!isDefaultTone(defaultTone) && (
+                  <button
+                    type="button"
+                    onClick={() => setDefaultTone(DEFAULT_PHOTO_TONE)}
+                    className="rounded border border-[#E5E7EB] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#64748B] hover:text-[#111827]"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+            <PhotoToneSliders tone={defaultTone} onChange={setDefaultTone} compact />
+          </div>
+
+          {enableAiAutoCrop && (
+            <div className="rounded-lg border border-[#C7D2FE] bg-[#EEF2FF]/50 p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#111827]">
+                    <Layers className="h-3.5 w-3.5 text-[#4F46E5]" />
+                    Batch AI Auto-Crop &amp; Centering
+                  </span>
+                  <p className="mt-0.5 text-[10px] text-[#475569]">
+                    Simultaneously detects &amp; centers subject boundaries across dropped side and top profile photos
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAutoCropOnUpload((v) => !v)}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                    autoCropOnUpload
+                      ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                      : 'border-[#C7D2FE] bg-white text-[#4F46E5] hover:border-[#6366F1]'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  {autoCropOnUpload ? 'Batch Auto-Crop on Drop: ON' : 'Batch Auto-Crop on Drop'}
+                </button>
+              </div>
+
+              <div className="mt-2.5 border-t border-[#C7D2FE]/60 pt-2">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1">
+                  <span className="text-[10px] font-semibold text-[#111827]">
+                    Edge Feathering &amp; Alpha Blending
+                  </span>
+                  {!isDefaultAlphaFeather(defaultAlphaFeather) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDefaultAlphaFeather(DEFAULT_ALPHA_FEATHER);
+                        setDraftFeather(DEFAULT_ALPHA_FEATHER);
+                      }}
+                      className="rounded border border-[#E5E7EB] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#64748B] hover:text-[#111827]"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <div className="mb-0.5 flex items-center justify-between text-[10px]">
+                      <label htmlFor="empty-edge-feather-slider" className="font-medium text-[#111827]">
+                        Edge Feathering
+                      </label>
+                      <span className="font-mono text-[#4F46E5] tabular-nums">
+                        {defaultAlphaFeather.featherPx} px
+                      </span>
+                    </div>
+                    <input
+                      id="empty-edge-feather-slider"
+                      type="range"
+                      min={0}
+                      max={24}
+                      step={1}
+                      value={defaultAlphaFeather.featherPx}
+                      onChange={(e) => {
+                        const next = {
+                          ...defaultAlphaFeather,
+                          featherPx: Number(e.target.value),
+                        };
+                        setDefaultAlphaFeather(next);
+                        setDraftFeather(next);
+                      }}
+                      className="h-1.5 w-full cursor-pointer accent-[#4F46E5]"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="mb-0.5 flex items-center justify-between text-[10px]">
+                      <label htmlFor="empty-alpha-thresh-slider" className="font-medium text-[#111827]">
+                        Alpha Threshold
+                      </label>
+                      <span className="font-mono text-[#4F46E5] tabular-nums">
+                        {defaultAlphaFeather.alphaThreshold}%
+                      </span>
+                    </div>
+                    <input
+                      id="empty-alpha-thresh-slider"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={defaultAlphaFeather.alphaThreshold}
+                      onChange={(e) => {
+                        const next = {
+                          ...defaultAlphaFeather,
+                          alphaThreshold: Number(e.target.value),
+                        };
+                        setDefaultAlphaFeather(next);
+                        setDraftFeather(next);
+                      }}
+                      className="h-1.5 w-full cursor-pointer accent-[#4F46E5]"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {showAlignmentGuide && (
             <div className="rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] p-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -754,8 +1871,8 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
               {guideEnabled && (
                 <p className="mt-1.5 text-[10px] leading-snug text-[#475569]">
                   {emptyGuideAngle === 'primary-side'
-                    ? 'Side views: Level the slide horizontally along the dashed Bore Axis inside the blue framing box. Upload and click any tile to pan, level, or flip.'
-                    : 'Top views: Center the upper slide spine symmetrically along the horizontal Top Spine Centerline between the width caliper lines.'}
+                    ? 'Side views: Level the slide horizontally along the dashed Bore Axis inside the blue framing box, then crop tightly to 16:10 or 16:9.'
+                    : 'Top views: Center the upper slide spine along the Top Spine Centerline and crop to 3:1 or 4:1 before generating.'}
                 </p>
               )}
             </div>
@@ -784,28 +1901,116 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
           }`}
         >
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-semibold text-[#111827]">
                 Angle Photos ({photos.length}/{MAX_PHOTOS})
               </span>
-              <span className="rounded bg-[#EEF2FF] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#4F46E5]">
-                {photos.length > 1 ? 'Multi-View 3D Fusion' : 'Add opposite/top/front'}
+              <span className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                ·{' '}
+                {enableAiAutoCrop && batchSummary
+                  ? batchSummary
+                  : photos.length > 1
+                    ? 'Multi-View 3D Fusion'
+                    : 'Add opposite/top/front'}
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {enableAiAutoCrop && !scanning && photos.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={autoCropping}
+                    title="Detect and center subject boundaries across all uploaded side and top profile photos simultaneously"
+                    onClick={() => void runAutoCropForPhotos('side-top')}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#4F46E5] bg-[#4F46E5] px-2 py-1 text-[11px] font-semibold text-white whitespace-nowrap shadow-xs transition-colors hover:bg-[#4338CA] disabled:opacity-60"
+                  >
+                    {autoCropping ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Layers className="h-3 w-3" />
+                    )}
+                    {autoCropping
+                      ? 'Batch Centering...'
+                      : sideTopProfileCount > 0
+                        ? `Batch Auto-Crop (${sideTopProfileCount})`
+                        : 'Batch Auto-Crop'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={detectingEdges}
+                    onClick={() => void handleToggleEdgeDetection()}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                      showEdgeOverlay
+                        ? 'border-[#38BDF8] bg-[#0F172A] text-[#38BDF8]'
+                        : 'border-[#E5E7EB] bg-white text-[#475569] hover:border-[#6366F1] hover:text-[#111827]'
+                    }`}
+                  >
+                    {detectingEdges ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Scan className="h-3 w-3" />
+                    )}
+                    {showEdgeOverlay ? 'Edges ON' : 'Detect Edges'}
+                  </button>
+                </>
+              )}
+              {!scanning && photos[0] && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editorMode === 'crop') {
+                      setEditorMode(null);
+                    } else {
+                      setActiveTargetId(activeTargetId ?? photos[0].id);
+                      setEditorMode('crop');
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    editorMode === 'crop'
+                      ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                      : 'border-[#C7D2FE] bg-[#EEF2FF] text-[#4F46E5] hover:border-[#6366F1]'
+                  }`}
+                >
+                  <Crop className="h-3 w-3" />
+                  Crop &amp; Ratio
+                </button>
+              )}
+              {!scanning && photos[0] && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editorMode === 'tone') {
+                      setEditorMode(null);
+                    } else {
+                      setActiveTargetId(activeTargetId ?? photos[0].id);
+                      setEditorMode('tone');
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    editorMode === 'tone'
+                      ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                      : 'border-[#C7D2FE] bg-white text-[#4F46E5] hover:bg-[#EEF2FF]'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  Tone
+                </button>
+              )}
               {showAlignmentGuide && !scanning && (
                 <button
                   type="button"
                   onClick={() => {
-                    const next = !guideEnabled;
-                    setGuideEnabled(next);
-                    if (next && !alignTargetId && photos[0]) {
-                      setAlignTargetId(photos[0].id);
+                    if (editorMode === 'align') {
+                      setEditorMode(null);
+                    } else {
+                      setGuideEnabled(true);
+                      setActiveTargetId(activeTargetId ?? photos[0]?.id ?? null);
+                      setEditorMode('align');
                       setTransform(DEFAULT_TRANSFORM);
                     }
                   }}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                    guideEnabled
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    editorMode === 'align' && guideEnabled
                       ? 'border-[#6366F1] bg-[#EEF2FF] text-[#4F46E5]'
                       : 'border-[#E5E7EB] bg-white text-[#64748B] hover:text-[#111827]'
                   }`}
@@ -817,7 +2022,18 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
               {!scanning && photos.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => onChange([])}
+                  onClick={() => {
+                    setActiveTargetId(null);
+                    setEditorMode(null);
+                    setBatchSummary(null);
+                    if (routineClearTimerRef.current !== null) {
+                      window.clearTimeout(routineClearTimerRef.current);
+                      routineClearTimerRef.current = null;
+                    }
+                    setRoutineScan(null);
+                    setScanBarProgress(0);
+                    onChange([]);
+                  }}
                   className="rounded-md border border-[#E5E7EB] bg-white px-2 py-1 text-[11px] font-medium text-[#64748B] transition-colors hover:border-[#CBD5E1] hover:text-[#111827]"
                 >
                   Clear
@@ -827,7 +2043,7 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
                 <button
                   type="button"
                   onClick={() => openFilePicker()}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#C7D2FE] bg-white px-2 py-1 text-[11px] font-semibold text-[#4F46E5] transition-colors hover:bg-[#EEF2FF]"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#C7D2FE] bg-white px-2 py-1 text-[11px] font-semibold text-[#4F46E5] whitespace-nowrap transition-colors hover:bg-[#EEF2FF]"
                 >
                   <Plus className="h-3 w-3" />
                   Select More
@@ -835,6 +2051,51 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
               )}
             </div>
           </div>
+
+          {enableAiAutoCrop && routineScan && !scanning && (
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(scanBarProgress)}
+              aria-label={routineScan.label}
+              className="mb-2.5 rounded-lg border border-[#C7D2FE] bg-white px-2.5 py-2 shadow-xs"
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Scan className="h-3.5 w-3.5 shrink-0 text-[#4F46E5]" />
+                  <span className="truncate text-[11px] font-semibold text-[#111827]">
+                    {routineScan.label}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-[#475569] tabular-nums">
+                  <span>
+                    {routineScan.completed}/{routineScan.total}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-[#4F46E5]">
+                    {Math.round(scanBarProgress)}%
+                  </span>
+                </div>
+              </div>
+              <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
+                <div
+                  className="absolute inset-0 origin-left bg-gradient-to-r from-[#4F46E5] via-[#6366F1] to-[#38BDF8] will-change-transform"
+                  style={{ transform: `scaleX(${Math.max(0.03, scanBarProgress / 100)})` }}
+                />
+                {!routineScan.completing && (
+                  <div
+                    className="pointer-events-none absolute inset-0 overflow-hidden"
+                    style={{
+                      clipPath: `inset(0 ${Math.max(0, 100 - scanBarProgress)}% 0 0)`,
+                    }}
+                  >
+                    <div className="tp-scan-bar-shimmer h-full w-1/3 bg-gradient-to-r from-transparent via-white/75 to-transparent" />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Dedicated multi-image dropzone bar while slots remain */}
           {!scanning && photos.length < MAX_PHOTOS && (
@@ -885,23 +2146,44 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
             }`}
           >
             {photos.map((photo, idx) => {
+              const isCropping = activeCropPhoto?.id === photo.id;
+              const isAdjustingTone = activeTonePhoto?.id === photo.id;
               const isCalibrating = activeAlignPhoto?.id === photo.id;
+              const isEditingThis = isCropping || isAdjustingTone || isCalibrating;
+              const isRoutineTarget =
+                enableAiAutoCrop &&
+                !scanning &&
+                Boolean(
+                  routineScan &&
+                    !routineScan.completing &&
+                    routineScan.targetIds.includes(photo.id)
+                );
+              const toneSummary = formatToneSummary(photo.toneAdjustment);
               return (
                 <div
                   key={photo.id}
                   className={`flex flex-col overflow-hidden rounded-lg border bg-white p-1.5 shadow-xs transition-colors ${
-                    isCalibrating ? 'border-[#6366F1] ring-1 ring-[#6366F1]/30' : 'border-[#E5E7EB]'
+                    isEditingThis ? 'border-[#6366F1] ring-1 ring-[#6366F1]/30' : 'border-[#E5E7EB]'
                   }`}
                 >
                   <div
                     onClick={() => {
-                      if (showAlignmentGuide && !scanning) {
+                      if (scanning) return;
+                      if (editorMode === 'align' && showAlignmentGuide) {
                         openCalibrator(photo.id);
+                      } else if (editorMode === 'tone') {
+                        openToneEditor(photo.id);
+                      } else {
+                        openCropEditor(photo.id);
                       }
                     }}
-                    className={`relative flex h-28 w-full items-center justify-center overflow-hidden rounded bg-[#F8FAFC] ${
-                      showAlignmentGuide && !scanning ? 'cursor-pointer' : ''
-                    }`}
+                    className={`relative flex h-28 w-full items-center justify-center overflow-hidden rounded ${
+                      enableAiAutoCrop &&
+                      ((photo.alphaFeather && !isDefaultAlphaFeather(photo.alphaFeather)) ||
+                        photo.mimeType === 'image/png')
+                        ? 'tp-alpha-checker'
+                        : 'bg-[#F8FAFC]'
+                    } ${!scanning ? 'cursor-pointer' : ''}`}
                   >
                     <img
                       src={photo.dataUrl}
@@ -909,6 +2191,39 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
                       referrerPolicy="no-referrer"
                       className="max-h-full max-w-full object-contain"
                     />
+                    {enableAiAutoCrop &&
+                      mattePreviewEnabled &&
+                      !scanning &&
+                      (featherTargetScope === 'all' || featherTargetScope === photo.id) &&
+                      histogramsByPhotoId[photo.id]?.matteOverlayDataUrl && (
+                        <img
+                          src={histogramsByPhotoId[photo.id].matteOverlayDataUrl}
+                          alt="Alpha matte density overlay"
+                          draggable={false}
+                          className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                        />
+                      )}
+                    {enableAiAutoCrop && showEdgeOverlay && photo.thumbEdgeOverlayDataUrl && !scanning && (
+                      <img
+                        src={photo.thumbEdgeOverlayDataUrl}
+                        alt="Detected subject edge contours"
+                        draggable={false}
+                        className="pointer-events-none absolute inset-0 h-full w-full object-contain opacity-90"
+                      />
+                    )}
+                    {isRoutineTarget && (
+                      <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden bg-[#0F172A]/12">
+                        <div className="tp-thumb-sweep relative h-full w-full">
+                          <div
+                            className="absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 bg-[#38BDF8]"
+                            style={{
+                              boxShadow:
+                                '0 0 8px 1px rgba(56, 189, 248, 0.9), 0 0 16px 3px rgba(99, 102, 241, 0.55)',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
                     {showAlignmentGuide && guideEnabled && !scanning && (
                       <AlignmentReticleSvg angle={photo.viewAngle} compact />
                     )}
@@ -938,7 +2253,7 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
                           e.stopPropagation();
                           openCalibrator(photo.id);
                         }}
-                        className={`absolute bottom-1 left-1 z-10 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-semibold shadow-xs transition-colors ${
+                        className={`absolute bottom-1 left-1 z-10 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-semibold whitespace-nowrap shadow-xs transition-colors ${
                           isCalibrating
                             ? 'bg-[#4F46E5] text-white'
                             : 'bg-[#0F172A]/80 text-[#E0F2FE] hover:bg-[#4F46E5]'
@@ -948,13 +2263,30 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
                         {isCalibrating ? 'Aligning' : 'Align'}
                       </button>
                     )}
+                    {!scanning && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCropEditor(photo.id);
+                        }}
+                        className={`absolute right-1 bottom-1 z-10 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-semibold whitespace-nowrap shadow-xs transition-colors ${
+                          isCropping
+                            ? 'bg-[#4F46E5] text-white'
+                            : 'bg-[#0F172A]/80 text-[#E0F2FE] hover:bg-[#4F46E5]'
+                        }`}
+                      >
+                        <Crop className="h-2.5 w-2.5" />
+                        {isCropping ? 'Cropping' : photo.cropInfo ? 'Re-crop' : 'Crop'}
+                      </button>
+                    )}
                   </div>
-                  <div className="mt-1.5 flex items-center justify-between gap-1.5">
+                  <div className="mt-1.5 flex items-center justify-between gap-1">
                     <select
                       value={photo.viewAngle}
                       disabled={scanning}
                       onChange={(e) => updateAngle(photo.id, e.target.value as ImageViewAngle)}
-                      className="w-full rounded border border-[#E5E7EB] bg-[#F8FAFC] px-1.5 py-0.5 text-[10px] font-medium text-[#111827] focus:border-[#6366F1] focus:outline-none disabled:opacity-60"
+                      className="min-w-0 flex-1 rounded border border-[#E5E7EB] bg-[#F8FAFC] px-1.5 py-0.5 text-[10px] font-medium text-[#111827] focus:border-[#6366F1] focus:outline-none disabled:opacity-60"
                     >
                       {VIEW_ANGLE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -962,11 +2294,324 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
                         </option>
                       ))}
                     </select>
+                    {!scanning && (
+                      <button
+                        type="button"
+                        onClick={() => openToneEditor(photo.id)}
+                        title="Adjust brightness, contrast & saturation"
+                        className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                          isAdjustingTone
+                            ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                            : toneSummary
+                              ? 'border-[#C7D2FE] bg-[#EEF2FF] text-[#4F46E5]'
+                              : 'border-[#E5E7EB] bg-[#F8FAFC] text-[#475569] hover:text-[#111827]'
+                        }`}
+                      >
+                        <SlidersHorizontal className="h-2.5 w-2.5" />
+                        Tone
+                      </button>
+                    )}
                   </div>
+                  {(photo.cropInfo || photo.edgeSummary || photo.featherSummary || toneSummary) && (
+                    <p className="mt-1 truncate font-mono text-[9.5px] text-[#64748B] tabular-nums">
+                      {[
+                        photo.cropInfo
+                          ? `${photo.cropInfo.aspectLabel} · ${photo.cropInfo.widthPx}×${photo.cropInfo.heightPx}`
+                          : null,
+                        photo.edgeSummary,
+                        photo.featherSummary,
+                        toneSummary,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
                 </div>
               );
             })}
           </div>
+
+          {enableAiAutoCrop && !scanning && photos.length > 0 && (
+            <div className="mt-2.5 rounded-lg border border-[#E5E7EB] bg-white p-2.5">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-[#111827]">
+                    Edge Feathering &amp; Alpha Blending
+                  </span>
+                  {applyingFeather && (
+                    <span className="font-mono text-[10px] text-[#4F46E5]">
+                      · Smoothing...
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {photos.length > 1 && (
+                    <select
+                      aria-label="Edge feathering target photo"
+                      value={featherTargetScope}
+                      onChange={(e) => {
+                        const nextScope = e.target.value;
+                        setFeatherTargetScope(nextScope);
+                        if (nextScope === 'all') {
+                          const firstEdited = photos.find((p) => p.alphaFeather);
+                          setDraftFeather(firstEdited?.alphaFeather ?? defaultAlphaFeather);
+                        } else {
+                          const targetPhoto = photos.find((p) => p.id === nextScope);
+                          setDraftFeather(targetPhoto?.alphaFeather ?? DEFAULT_ALPHA_FEATHER);
+                        }
+                      }}
+                      className="rounded border border-[#E5E7EB] bg-[#F8FAFC] px-1.5 py-0.5 text-[10px] font-medium text-[#475569] focus:border-[#6366F1] focus:outline-none"
+                    >
+                      <option value="all">All Views ({photos.length})</option>
+                      {photos.map((p, i) => (
+                        <option key={p.id} value={p.id}>
+                          {i + 1}.{' '}
+                          {VIEW_ANGLE_OPTIONS.find((o) => o.value === p.viewAngle)?.label ??
+                            `View ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {!isDefaultAlphaFeather(draftFeather) && (
+                    <button
+                      type="button"
+                      onClick={() => handleFeatherSliderChange(DEFAULT_ALPHA_FEATHER, true)}
+                      className="rounded border border-[#E5E7EB] bg-[#F8FAFC] px-1.5 py-0.5 text-[10px] font-medium text-[#64748B] whitespace-nowrap hover:text-[#111827]"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                    <label htmlFor="dropzone-edge-feather-slider" className="font-medium text-[#111827]">
+                      Edge Feathering
+                    </label>
+                    <span className="font-mono text-[#4F46E5] tabular-nums">
+                      {draftFeather.featherPx} px
+                    </span>
+                  </div>
+                  <input
+                    id="dropzone-edge-feather-slider"
+                    type="range"
+                    min={0}
+                    max={24}
+                    step={1}
+                    value={draftFeather.featherPx}
+                    onChange={(e) =>
+                      handleFeatherSliderChange({
+                        ...draftFeather,
+                        featherPx: Number(e.target.value),
+                      })
+                    }
+                    className="h-1.5 w-full cursor-pointer accent-[#4F46E5]"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                    <label htmlFor="dropzone-alpha-thresh-slider" className="font-medium text-[#111827]">
+                      Alpha Threshold
+                    </label>
+                    <span className="font-mono text-[#4F46E5] tabular-nums">
+                      {draftFeather.alphaThreshold}%
+                    </span>
+                  </div>
+                  <input
+                    id="dropzone-alpha-thresh-slider"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={draftFeather.alphaThreshold}
+                    onChange={(e) =>
+                      handleFeatherSliderChange({
+                        ...draftFeather,
+                        alphaThreshold: Number(e.target.value),
+                      })
+                    }
+                    className="h-1.5 w-full cursor-pointer accent-[#4F46E5]"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#F1F5F9] pt-2">
+                <span className="text-[10px] text-[#64748B]">
+                  Smooths background transparency transition edges
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {[
+                    { label: 'Soft Blend', settings: { featherPx: 6, alphaThreshold: 26 } },
+                    { label: 'Smooth Edge', settings: { featherPx: 12, alphaThreshold: 44 } },
+                    { label: 'Clean Cutout', settings: { featherPx: 8, alphaThreshold: 64 } },
+                  ].map((preset) => {
+                    const active =
+                      draftFeather.featherPx === preset.settings.featherPx &&
+                      draftFeather.alphaThreshold === preset.settings.alphaThreshold;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => handleFeatherSliderChange(preset.settings, true)}
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                          active
+                            ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                            : 'border-[#E5E7EB] bg-[#F8FAFC] text-[#475569] hover:text-[#111827]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <AlphaHistogramPanel
+                photoIds={photos.map((p) => p.id)}
+                photoMetaById={Object.fromEntries(
+                  photos.map((p, idx) => [
+                    p.id,
+                    {
+                      label:
+                        VIEW_ANGLE_OPTIONS.find((o) => o.value === p.viewAngle)?.label ??
+                        `View ${idx + 1}`,
+                      fileName: p.name,
+                      featherPx: p.alphaFeather?.featherPx,
+                      alphaThreshold: p.alphaFeather?.alphaThreshold,
+                    },
+                  ])
+                )}
+                targetScope={featherTargetScope}
+                histogramsByPhotoId={histogramsByPhotoId}
+                mattePreviewEnabled={mattePreviewEnabled}
+                onToggleMattePreview={() => setMattePreviewEnabled((v) => !v)}
+                highlightedZone={highlightedAlphaZone}
+                onChangeHighlightedZone={setHighlightedAlphaZone}
+                onQuickSuggestFeather={() =>
+                  handleFeatherSliderChange({ featherPx: 8, alphaThreshold: 32 }, true)
+                }
+              />
+            </div>
+          )}
+
+          {/* Interactive Crop & Aspect Ratio Editor Drawer */}
+          {activeCropPhoto && !scanning && (
+            <div>
+              {photos.length > 1 && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1">
+                  {photos.map((p, i) => {
+                    const label =
+                      VIEW_ANGLE_OPTIONS.find((o) => o.value === p.viewAngle)?.label ??
+                      `View ${i + 1}`;
+                    const selected = p.id === activeCropPhoto.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setActiveTargetId(p.id)}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                          selected
+                            ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                            : 'border-[#E5E7EB] bg-white text-[#475569] hover:text-[#111827]'
+                        }`}
+                      >
+                        {i + 1}. {label}
+                        {p.cropInfo && <Check className="h-2.5 w-2.5" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <PhotoCropEditor
+                key={activeCropPhoto.id}
+                sourceDataUrl={activeCropPhoto.originalDataUrl ?? activeCropPhoto.dataUrl}
+                mimeType={activeCropPhoto.originalMimeType ?? activeCropPhoto.mimeType}
+                viewAngle={activeCropPhoto.viewAngle}
+                viewLabel={
+                  VIEW_ANGLE_OPTIONS.find((o) => o.value === activeCropPhoto.viewAngle)?.label ??
+                  'Profile Photo'
+                }
+                initialAspectId={
+                  activeCropPhoto.cropInfo?.aspectId ??
+                  (defaultCropAspect !== 'auto'
+                    ? defaultCropAspect
+                    : getDefaultAspectForAngle(activeCropPhoto.viewAngle))
+                }
+                initialRect={activeCropPhoto.cropInfo?.rect}
+                previewFilter={buildToneFilterCss(activeCropPhoto.toneAdjustment)}
+                edgeOverlayDataUrl={enableAiAutoCrop ? activeCropPhoto.edgeOverlayDataUrl : undefined}
+                showEdgeOverlay={enableAiAutoCrop && showEdgeOverlay}
+                onToggleEdgeOverlay={
+                  enableAiAutoCrop ? () => void handleToggleEdgeDetection() : undefined
+                }
+                onAiAutoCrop={
+                  enableAiAutoCrop
+                    ? () => void runAutoCropForPhotos([activeCropPhoto.id])
+                    : undefined
+                }
+                aiAutoCropping={autoCropping}
+                onApply={(result) => void handleApplyCrop(activeCropPhoto.id, result)}
+                onReset={() => void handleResetCrop(activeCropPhoto.id)}
+                onClose={() => setEditorMode(null)}
+                onError={(msg) => onError?.(msg)}
+              />
+            </div>
+          )}
+
+          {/* Interactive Brightness, Contrast & Saturation Editor Drawer */}
+          {activeTonePhoto && !scanning && (
+            <div>
+              {photos.length > 1 && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1">
+                  {photos.map((p, i) => {
+                    const label =
+                      VIEW_ANGLE_OPTIONS.find((o) => o.value === p.viewAngle)?.label ??
+                      `View ${i + 1}`;
+                    const selected = p.id === activeTonePhoto.id;
+                    const edited = !isDefaultTone(p.toneAdjustment);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setActiveTargetId(p.id)}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                          selected
+                            ? 'border-[#4F46E5] bg-[#4F46E5] text-white'
+                            : 'border-[#E5E7EB] bg-white text-[#475569] hover:text-[#111827]'
+                        }`}
+                      >
+                        {i + 1}. {label}
+                        {edited && <Check className="h-2.5 w-2.5" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <PhotoToneEditor
+                key={activeTonePhoto.id}
+                sourceDataUrl={
+                  activeTonePhoto.alignedDataUrl ??
+                  activeTonePhoto.croppedDataUrl ??
+                  activeTonePhoto.originalDataUrl ??
+                  activeTonePhoto.dataUrl
+                }
+                viewAngle={activeTonePhoto.viewAngle}
+                viewLabel={
+                  VIEW_ANGLE_OPTIONS.find((o) => o.value === activeTonePhoto.viewAngle)?.label ??
+                  'Profile Photo'
+                }
+                tone={activeTonePhoto.toneAdjustment ?? DEFAULT_PHOTO_TONE}
+                photoCount={photos.length}
+                applying={applyingTone}
+                onCommitTone={(nextTone) => void handleCommitTone(activeTonePhoto.id, nextTone)}
+                onApplyToAll={(nextTone) => void handleApplyToneToAll(nextTone)}
+                onReset={() => void handleCommitTone(activeTonePhoto.id, DEFAULT_PHOTO_TONE)}
+                onClose={() => setEditorMode(null)}
+              />
+            </div>
+          )}
 
           {/* Interactive Alignment Calibrator Drawer for active photo */}
           {activeAlignPhoto && !scanning && (
@@ -983,7 +2628,7 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
                 </div>
                 <button
                   type="button"
-                  onClick={() => setAlignTargetId(null)}
+                  onClick={() => setEditorMode(null)}
                   className="rounded p-1 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#111827]"
                   aria-label="Close alignment calibrator"
                 >
@@ -1028,10 +2673,15 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
                 className="relative flex h-36 w-full cursor-move touch-none items-center justify-center overflow-hidden rounded-md border border-[#E2E8F0] bg-[#0F172A]/[0.05] select-none"
               >
                 <img
-                  src={activeAlignPhoto.originalDataUrl ?? activeAlignPhoto.dataUrl}
+                  src={
+                    activeAlignPhoto.croppedDataUrl ??
+                    activeAlignPhoto.originalDataUrl ??
+                    activeAlignPhoto.dataUrl
+                  }
                   alt="Interactive alignment preview"
                   draggable={false}
                   style={{
+                    filter: buildToneFilterCss(activeAlignPhoto.toneAdjustment),
                     transform: `translate(${transform.panX}%, ${transform.panY}%) rotate(${transform.rotationDeg}deg) scale(${
                       (transform.flipX ? -1 : 1) * transform.zoom
                     }, ${transform.zoom})`,
@@ -1105,7 +2755,7 @@ export const MultiAnglePhotoUploader: React.FC<MultiAnglePhotoUploaderProps> = (
                   </button>
                   <button
                     type="button"
-                    onClick={handleResetAlignment}
+                    onClick={() => void handleResetAlignment()}
                     className="inline-flex items-center gap-1 rounded border border-[#E5E7EB] bg-[#F8FAFC] px-2 py-1 text-[10px] font-medium text-[#475569] hover:text-[#111827]"
                   >
                     <RotateCcw className="h-3 w-3" />

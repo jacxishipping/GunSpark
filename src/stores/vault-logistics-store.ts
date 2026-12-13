@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { auth, authFetch } from '../lib/firebase';
+import { ensureInitialDataWiped } from '../lib/storage-wipe';
 import type {
   VaultAmmoLot,
   VaultMaintenanceLog,
@@ -9,90 +10,17 @@ import type {
 const AMMO_STORAGE_KEY = 'tp3d_vault_ammo_v1';
 const MAINT_STORAGE_KEY = 'tp3d_vault_maintenance_v1';
 
-const STARTER_AMMO_LOTS: VaultAmmoLot[] = [
-  {
-    id: 'ammo-starter-9mm-fmj',
-    caliber: '9mm Luger',
-    brand: 'Federal American Eagle',
-    grain: 124,
-    bulletType: 'FMJ',
-    roundsOnHand: 650,
-    costPerBox: 14.5,
-    boxSize: 50,
-    storageLocation: 'Ammo Can A — Range Shelf',
-    notes: 'Primary range practice lot',
-    updatedAt: '2025-02-15T12:00:00.000Z',
-  },
-  {
-    id: 'ammo-starter-9mm-jhp',
-    caliber: '9mm Luger',
-    brand: 'Speer Gold Dot',
-    grain: 124,
-    bulletType: 'JHP',
-    roundsOnHand: 150,
-    costPerBox: 32.0,
-    boxSize: 50,
-    storageLocation: 'Main Safe — Top Shelf',
-    notes: 'Carry & defensive stock',
-    updatedAt: '2025-02-10T12:00:00.000Z',
-  },
-  {
-    id: 'ammo-starter-22lr',
-    caliber: '.22 LR',
-    brand: 'CCI Mini-Mag',
-    grain: 40,
-    bulletType: 'CPRN',
-    roundsOnHand: 1000,
-    costPerBox: 10.5,
-    boxSize: 100,
-    storageLocation: 'Ammo Can B — Rimfire',
-    notes: 'Reliable target & suppressor training',
-    updatedAt: '2025-02-01T12:00:00.000Z',
-  },
-];
-
-const STARTER_MAINT_LOGS: VaultMaintenanceLog[] = [
-  {
-    id: 'maint-starter-optic-1',
-    firearmId: 'vault-starter-duty-compact',
-    logType: 'optic-battery',
-    loggedDate: '2025-01-12',
-    nextDueDate: '2026-01-12',
-    roundCountAtLog: 420,
-    notes: 'Installed fresh Energizer CR2032 cell; verified 15m zero.',
-    createdAt: '2025-01-12T10:00:00.000Z',
-  },
-  {
-    id: 'maint-starter-spring-1',
-    firearmId: 'vault-starter-race-full',
-    logType: 'recoil-spring',
-    loggedDate: '2025-01-28',
-    nextDueDate: '2026-07-01',
-    roundCountAtLog: 1250,
-    notes: 'Inspected 15 lb recoil spring assembly; replace at 3,000 rounds.',
-    createdAt: '2025-01-28T10:00:00.000Z',
-  },
-  {
-    id: 'maint-starter-clean-1',
-    firearmId: 'vault-starter-rimfire-target',
-    logType: 'cleaning',
-    loggedDate: '2025-02-18',
-    nextDueDate: '2025-05-18',
-    roundCountAtLog: 880,
-    notes: 'Cleaned bolt face, chamber, and compensator baffles.',
-    createdAt: '2025-02-18T10:00:00.000Z',
-  },
-];
-
-function loadLocal<T>(key: string, fallback: T[]): T[] {
+function loadLocal<T>(key: string): T[] {
+  if (typeof window === 'undefined') return [];
+  ensureInitialDataWiped();
   try {
     const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return fallback;
+    if (!Array.isArray(parsed)) return [];
     return parsed as T[];
   } catch {
-    return fallback;
+    return [];
   }
 }
 
@@ -163,11 +91,12 @@ interface VaultLogisticsState {
     notes?: string;
   }) => VaultMaintenanceLog;
   deleteMaintenanceLog: (id: string) => void;
+  clearAllLogistics: (options?: { skipCloud?: boolean }) => void;
 }
 
 export const useVaultLogisticsStore = create<VaultLogisticsState>((set, get) => ({
-  ammoLots: loadLocal<VaultAmmoLot>(AMMO_STORAGE_KEY, STARTER_AMMO_LOTS),
-  maintenanceLogs: loadLocal<VaultMaintenanceLog>(MAINT_STORAGE_KEY, STARTER_MAINT_LOGS),
+  ammoLots: loadLocal<VaultAmmoLot>(AMMO_STORAGE_KEY),
+  maintenanceLogs: loadLocal<VaultMaintenanceLog>(MAINT_STORAGE_KEY),
   syncing: false,
 
   syncFromCloud: async () => {
@@ -308,5 +237,17 @@ export const useVaultLogisticsStore = create<VaultLogisticsState>((set, get) => 
       return { maintenanceLogs: next };
     });
     void deleteMaintFromCloud(id);
+  },
+
+  clearAllLogistics: (options) => {
+    const prevAmmo = get().ammoLots;
+    const prevMaint = get().maintenanceLogs;
+    saveLocal(AMMO_STORAGE_KEY, []);
+    saveLocal(MAINT_STORAGE_KEY, []);
+    set({ ammoLots: [], maintenanceLogs: [] });
+    if (!options?.skipCloud) {
+      for (const lot of prevAmmo) void deleteAmmoFromCloud(lot.id);
+      for (const log of prevMaint) void deleteMaintFromCloud(log.id);
+    }
   },
 }));

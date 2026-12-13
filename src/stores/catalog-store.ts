@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { syncCustomComponentsIntoRegistry } from '../lib/catalog/components';
 import { customComponentSchema } from '../lib/catalog/import-catalog';
 import { auth, authFetch } from '../lib/firebase';
+import { ensureInitialDataWiped } from '../lib/storage-wipe';
 import type { CatalogComponent } from '../types/component';
 import { usePreferencesStore } from './preferences-store';
 
@@ -9,6 +10,7 @@ const STORAGE_KEY = 'true_precision_3d_pro_custom_catalog_v1';
 
 function loadLocalCustomCatalog(): CatalogComponent[] {
   if (typeof window === 'undefined') return [];
+  ensureInitialDataWiped();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
@@ -94,6 +96,7 @@ interface CatalogStoreState {
     modelFileName: string | null
   ) => Promise<void>;
   deleteComponent: (id: string) => void;
+  clearAllComponents: (options?: { skipCloud?: boolean }) => void;
 }
 
 export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
@@ -169,5 +172,17 @@ export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
     persistLocalCustomCatalog(next);
     set({ customComponents: next });
     void deleteCustomItemFromCloud(id);
+  },
+
+  clearAllComponents: (options) => {
+    const existing = get().customComponents;
+    syncCustomComponentsIntoRegistry([]);
+    persistLocalCustomCatalog([]);
+    set({ customComponents: [] });
+    if (!options?.skipCloud) {
+      for (const c of existing) {
+        void deleteCustomItemFromCloud(c.id);
+      }
+    }
   },
 }));

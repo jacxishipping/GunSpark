@@ -9,6 +9,7 @@ import {
   createQuoteRequestRecord,
   createRangeSession,
   createSharedBuildRecord,
+  deleteAllUserData,
   deleteUserBuild,
   deleteUserCustomComponent,
   deleteUserCustomFinish,
@@ -41,6 +42,7 @@ import {
   generateVaultFirearmFromImage,
 } from './src/server/image-generator.ts';
 import { analyzeImageFor3DReconstruction } from './src/server/image-to-3d.ts';
+import { detectAutoCropBounds } from './src/server/photo-auto-crop.ts';
 import { runSmartSearch } from './src/server/smart-search.ts';
 import { customComponentSchema } from './src/lib/catalog/import-catalog.ts';
 import { savedBuildSchema, sanitizeBuildCompatibility } from './src/lib/validation/build-schema.ts';
@@ -141,6 +143,10 @@ const catalogFromImageRequestSchema = z
   .refine((d) => (d.images && d.images.length > 0) || (d.imageBase64 && d.mimeType), {
     message: 'Upload 1 to 4 PNG, JPEG, or WebP images.',
   });
+
+const autoCropRequestSchema = z.object({
+  images: z.array(singleImageItemSchema).min(1).max(4),
+});
 
 const catalogImportRequestSchema = z.object({
   components: z.array(customComponentSchema).min(1).max(100),
@@ -482,6 +488,37 @@ async function startServer() {
         error instanceof Error
           ? error.message
           : 'Unable to generate components from those images right now.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // =========================================================================
+  // 1f. AI Auto-Crop Subject Framing Bounds (gemini-4-hydrogen)
+  // =========================================================================
+  app.post('/api/ai/auto-crop', async (req, res) => {
+    const parsed = autoCropRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Upload 1 to 4 valid PNG, JPEG, or WebP photos for AI auto-crop.',
+      });
+      return;
+    }
+
+    try {
+      const result = await detectAutoCropBounds(
+        parsed.data.images.map((img) => ({
+          imageBase64: img.imageBase64.replace(/\s+/g, ''),
+          mimeType: img.mimeType,
+          viewAngle: img.viewAngle,
+        }))
+      );
+      res.json(result);
+    } catch (error: unknown) {
+      console.error('POST /api/ai/auto-crop failed:', error);
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'AI auto-crop could not detect subject bounds right now.';
       res.status(502).json({ error: message });
     }
   });
@@ -1081,6 +1118,24 @@ async function startServer() {
     } catch (error: unknown) {
       console.error('DELETE /api/vault/maintenance/:id failed:', error);
       res.status(500).json({ error: 'Failed to delete maintenance record.' });
+    }
+  });
+
+  // =========================================================================
+  // 7d. Full Account Data Wipe (Firebase Auth Protected)
+  // =========================================================================
+  app.delete('/api/user/data', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const user = await getOrCreateUser(
+        req.user!.uid,
+        req.user!.email ?? '',
+        (req.user!.name as string | undefined) ?? null
+      );
+      await deleteAllUserData(user.id);
+      res.json({ ok: true });
+    } catch (error: unknown) {
+      console.error('DELETE /api/user/data failed:', error);
+      res.status(500).json({ error: 'Failed to delete user data from database.' });
     }
   });
 

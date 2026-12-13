@@ -719,6 +719,7 @@ export const ImageTo3DDialog: React.FC<ImageTo3DDialogProps> = ({ open, onOpenCh
                 scanStageLabel={scan.stageLabel}
                 compact
                 showAlignmentGuide
+                enableAiAutoCrop
                 helperText="Select or drop multiple Side, Opposite Side, Top, and Front angle photos together for true 360° 3D geometry & dual-sided PBR textures."
               />
 

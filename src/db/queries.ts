@@ -1223,3 +1223,23 @@ export async function deleteUserVaultMaintenance(
     throw new Error('Failed to delete maintenance record.', { cause: error });
   }
 }
+
+export async function deleteAllUserData(userId: number): Promise<void> {
+  try {
+    await db.transaction(async (tx) => {
+      await tx.delete(savedBuilds).where(eq(savedBuilds.userId, userId));
+      await tx.delete(rangeSessions).where(eq(rangeSessions.userId, userId));
+      await tx.delete(customComponents).where(eq(customComponents.userId, userId));
+      await tx.delete(customFinishes).where(eq(customFinishes.userId, userId));
+      await tx.delete(sharedBuilds).where(eq(sharedBuilds.userId, userId));
+      await tx.delete(quoteRequests).where(eq(quoteRequests.userId, userId));
+      await tx.delete(vaultFirearms).where(eq(vaultFirearms.userId, userId));
+      await tx.delete(vaultAmmo).where(eq(vaultAmmo.userId, userId));
+      await tx.delete(vaultMaintenanceLogs).where(eq(vaultMaintenanceLogs.userId, userId));
+    });
+  } catch (error) {
+    console.error('Failed to delete all user data:', error);
+    throw new Error('Failed to wipe cloud account data.', { cause: error });
+  }
+}
+

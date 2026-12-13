@@ -1,10 +1,17 @@
 import React, { useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Switch from '@radix-ui/react-switch';
-import { RotateCcw, Trash2 } from 'lucide-react';
+import { AlertTriangle, Loader2, RotateCcw, Trash2 } from 'lucide-react';
+import { deleteAllAppData } from '../../lib/data-reset';
+import { useAuthStore } from '../../stores/auth-store';
 import { useBuildStore } from '../../stores/build-store';
+import { useCatalogStore } from '../../stores/catalog-store';
 import { useCustomizationStore } from '../../stores/customization-store';
+import { useFinishStore } from '../../stores/finish-store';
 import { usePreferencesStore } from '../../stores/preferences-store';
+import { useRangeBagStore } from '../../stores/range-bag-store';
+import { useVaultLogisticsStore } from '../../stores/vault-logistics-store';
+import { useVaultStore } from '../../stores/vault-store';
 import type { RenderQuality } from '../../types/simulation';
 
 const QUALITY_LEVELS: Array<{ id: RenderQuality; label: string; detail: string }> = [
@@ -37,8 +44,49 @@ export const SettingsPage: React.FC = () => {
   const clearAllBuilds = useBuildStore((s) => s.clearAllBuilds);
   const restoreFactorySamples = useBuildStore((s) => s.restoreFactorySamples);
   const buildCount = useBuildStore((s) => s.builds.length);
+  const vaultCount = useVaultStore((s) => s.firearms.length);
+  const ammoLotCount = useVaultLogisticsStore((s) => s.ammoLots.length);
+  const maintLogCount = useVaultLogisticsStore((s) => s.maintenanceLogs.length);
+  const rangeBagCount = useRangeBagStore((s) => s.bags.length);
+  const customPartCount = useCatalogStore((s) => s.customComponents.length);
+  const customFinishCount = useFinishStore((s) => s.customFinishes.length);
+  const user = useAuthStore((s) => s.user);
 
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [confirmDeleteAllOpen, setConfirmDeleteAllOpen] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
+
+  const totalStoredRecords =
+    buildCount +
+    vaultCount +
+    ammoLotCount +
+    maintLogCount +
+    rangeBagCount +
+    customPartCount +
+    customFinishCount;
+
+  const handleDeleteAllData = async () => {
+    setDeletingAll(true);
+    try {
+      const { cloudCleared } = await deleteAllAppData();
+      setConfirmDeleteAllOpen(false);
+      pushToast({
+        title: 'All data deleted',
+        description: cloudCleared
+          ? 'Cleared all local storage and synced cloud records.'
+          : 'Cleared all local builds, vault items, range bags, custom parts, and preferences.',
+        tone: 'info',
+      });
+    } catch (error: unknown) {
+      pushToast({
+        title: 'Delete failed',
+        description: error instanceof Error ? error.message : 'Unable to delete all data.',
+        tone: 'error',
+      });
+    } finally {
+      setDeletingAll(false);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-8 lg:px-6">
@@ -174,12 +222,24 @@ export const SettingsPage: React.FC = () => {
           </div>
         </section>
 
-        {/* Local Persistence & Data Actions */}
+        {/* Local & Cloud Data Management */}
         <section className="rounded-xl border border-[#E5E7EB] bg-white p-5">
-          <h2 className="text-sm font-semibold text-[#111827]">Local Data Management</h2>
+          <h2 className="text-sm font-semibold text-[#111827]">Data Management</h2>
           <p className="mt-1 text-xs text-[#64748B]">
-            Currently storing <span className="font-mono font-medium text-[#111827]">{buildCount}</span>{' '}
-            build(s) in browser localStorage (Schema v1).
+            Storing <span className="font-mono font-medium text-[#111827]">{buildCount}</span>{' '}
+            build(s), <span className="font-mono font-medium text-[#111827]">{vaultCount}</span>{' '}
+            vault firearm(s),{' '}
+            <span className="font-mono font-medium text-[#111827]">{ammoLotCount}</span> ammo
+            lot(s),{' '}
+            <span className="font-mono font-medium text-[#111827]">{maintLogCount}</span>{' '}
+            maintenance log(s),{' '}
+            <span className="font-mono font-medium text-[#111827]">{rangeBagCount}</span> range
+            bag(s),{' '}
+            <span className="font-mono font-medium text-[#111827]">{customPartCount}</span> custom
+            part(s), and{' '}
+            <span className="font-mono font-medium text-[#111827]">{customFinishCount}</span>{' '}
+            custom finish(es)
+            {user ? ' (synced with your signed-in account).' : ' in browser localStorage.'}
           </p>
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -229,6 +289,15 @@ export const SettingsPage: React.FC = () => {
               <Trash2 className="h-3.5 w-3.5" />
               Clear Saved Builds
             </button>
+
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteAllOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#DC2626] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#B91C1C]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete All Data
+            </button>
           </div>
         </section>
       </div>
@@ -264,6 +333,51 @@ export const SettingsPage: React.FC = () => {
                 className="rounded-lg bg-[#DC2626] px-4 py-2 text-xs font-medium text-white hover:bg-[#B91C1C]"
               >
                 Clear Library
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Confirmation modal for deleting ALL application data */}
+      <Dialog.Root open={confirmDeleteAllOpen} onOpenChange={setConfirmDeleteAllOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-[#0F172A]/35" />
+          <Dialog.Content className="fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[#E5E7EB] bg-white p-6 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#FEF2F2] text-[#DC2626]">
+                <AlertTriangle className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <Dialog.Title className="text-base font-semibold text-[#111827]">
+                  Delete All Application Data
+                </Dialog.Title>
+                <Dialog.Description className="mt-1.5 text-xs leading-relaxed text-[#64748B]">
+                  Permanently erase all {totalStoredRecords} stored record(s) across Saved Builds,
+                  Gun Vault firearms, ammo inventory, maintenance logs, range bags, custom catalog
+                  parts, custom finishes, drill personal bests, and preferences
+                  {user ? ' — including all records synced to your signed-in cloud account' : ''}.
+                </Dialog.Description>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  disabled={deletingAll}
+                  className="rounded-lg border border-[#E5E7EB] bg-white px-4 py-2 text-xs font-medium text-[#64748B] hover:text-[#111827] disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </Dialog.Close>
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={handleDeleteAllData}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#DC2626] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-60"
+              >
+                {deletingAll && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {deletingAll ? 'Deleting...' : 'Delete Everything'}
               </button>
             </div>
           </Dialog.Content>

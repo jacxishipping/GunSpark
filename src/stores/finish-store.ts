@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { syncCustomFinishesIntoRegistry } from '../lib/catalog/finishes';
 import { auth, authFetch } from '../lib/firebase';
+import { ensureInitialDataWiped } from '../lib/storage-wipe';
 import type { FinishDefinition } from '../types/platform';
 import { usePreferencesStore } from './preferences-store';
 
@@ -8,6 +9,7 @@ const STORAGE_KEY = 'true_precision_3d_pro_custom_finishes_v1';
 
 function loadLocalCustomFinishes(): FinishDefinition[] {
   if (typeof window === 'undefined') return [];
+  ensureInitialDataWiped();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
@@ -68,6 +70,7 @@ interface FinishStoreState {
   saveCustomFinish: (finish: FinishDefinition) => Promise<void>;
   registerTemporaryFinishes: (finishes: FinishDefinition[]) => void;
   deleteCustomFinish: (id: string) => void;
+  clearAllFinishes: (options?: { skipCloud?: boolean }) => void;
 }
 
 export const useFinishStore = create<FinishStoreState>((set, get) => ({
@@ -123,5 +126,17 @@ export const useFinishStore = create<FinishStoreState>((set, get) => ({
     persistLocalCustomFinishes(next);
     set({ customFinishes: next });
     void syncFinishDeleteToCloud(id);
+  },
+
+  clearAllFinishes: (options) => {
+    const existing = get().customFinishes;
+    syncCustomFinishesIntoRegistry([]);
+    persistLocalCustomFinishes([]);
+    set({ customFinishes: [] });
+    if (!options?.skipCloud) {
+      for (const f of existing) {
+        void syncFinishDeleteToCloud(f.id);
+      }
+    }
   },
 }));

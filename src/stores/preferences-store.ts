@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { ensureInitialDataWiped } from '../lib/storage-wipe';
 import type { RenderQuality } from '../types/simulation';
 
 const PREFS_STORAGE_KEY = 'true_precision_3d_pro_prefs_v1';
@@ -32,6 +33,7 @@ const DEFAULT_PREFS: PersistedPreferences = {
 
 function loadPreferences(): PersistedPreferences {
   if (typeof window === 'undefined') return DEFAULT_PREFS;
+  ensureInitialDataWiped();
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return DEFAULT_PREFS;
